@@ -260,3 +260,184 @@ test('all 3 cross-origin bridge actions are read-only and validate inputs', asyn
   const extra = await registered.get('search_registry')!.execute({ evil: true });
   assert.equal(extra.ok, false);
 });
+
+test('confirmation gate: single write and single irreversible approve and decline', async () => {
+  const { createActionConfirmHandler } = await import('./actionConfirmGate');
+  const origin = 'https://nova.example';
+  const sampleBrief = {
+    id: 'brief_1',
+    title: 'Sample Brief',
+    summary: 'Grounded summary',
+    limitations: 'Static',
+    citations: [{ id: 'a', name: 'Agent Customs', url: 'https://montbaga.github.io/agent-customs/' }],
+    sourceCommit: '59efd7299d35fc4b49153d3c8436178a2c523254',
+    note: '',
+    createdAt: '2026-12-21T00:00:00.000Z',
+  };
+  const workspace = { version: 3, pinnedIds: [], briefs: [sampleBrief], updatedAt: '2026-12-21T00:00:00.000Z' };
+
+  for (const [action, effect, args] of [
+    ['save_research_brief', 'write', { title: 'New Brief', summary: 'Facts', citedIds: ['Agent Customs'] }],
+    ['remove_research_brief', 'irreversible', { briefId: 'brief_1', expectedVersion: 3 }],
+  ] as const) {
+    for (const userDecision of [true, false]) {
+      let dialogCalled = 0;
+      let defaultCalled = 0;
+      let shownExact = '';
+      const logged: Array<{ outcome: string; action: string; effect?: string }> = [];
+
+      const confirm = createActionConfirmHandler({
+        getPageOrigin: () => origin,
+        getWorkspace: () => workspace,
+        openReviewDialog: async (content) => {
+          dialogCalled += 1;
+          shownExact = content.exact;
+          return userDecision;
+        },
+        defaultReview: async () => {
+          defaultCalled += 1;
+          return true;
+        },
+        logEvent: (evt) => logged.push({ outcome: evt.outcome, action: evt.action, effect: evt.effect }),
+      });
+
+      const ok = await confirm([{ action, origin, effect, arguments: { ...args } }]);
+      assert.equal(ok, userDecision);
+      assert.equal(dialogCalled, 1);
+      assert.equal(defaultCalled, 0);
+      assert.equal(shownExact.includes(action), true);
+      assert.equal(shownExact.includes(origin), true);
+      assert.equal(shownExact.includes('localStorage (nova_workspace_v1)'), true);
+      assert.equal(logged.at(-1)?.outcome, userDecision ? 'allowed' : 'declined');
+    }
+  }
+});
+
+test('confirmation gate: multiple read-only actions allowed; batches containing write or irreversible fail closed', async () => {
+  const { createActionConfirmHandler } = await import('./actionConfirmGate');
+  const origin = 'https://nova.example';
+  const workspace = { version: 1, pinnedIds: [], briefs: [], updatedAt: null };
+
+  // Multiple read-only actions pass to defaultReview
+  let defaultCalls = 0;
+  const readGate = createActionConfirmHandler({
+    getPageOrigin: () => origin,
+    getWorkspace: () => workspace,
+    openReviewDialog: async () => {
+      throw new Error('Must not open mutation dialog for read-only batch');
+    },
+    defaultReview: async () => {
+      defaultCalls += 1;
+      return true;
+    },
+    logEvent: () => {},
+  });
+  const readOk = await readGate([
+    { action: 'get_registry_overview', origin, effect: 'read', arguments: {} },
+    { action: 'search_registry', origin, effect: 'read', arguments: { query: 'trust' } },
+  ]);
+  assert.equal(readOk, true);
+  assert.equal(defaultCalls, 1);
+
+  // Batch with write MUST fail closed and NEVER call defaultReview
+  for (const mutatingItem of [
+    { action: 'pin_registry_entry', origin, effect: 'write', arguments: { identifier: 'Agent Customs', pinned: true } },
+    { action: 'clear_saved_briefs', origin, effect: 'irreversible', arguments: {} },
+  ]) {
+    let fallbackCalled = 0;
+    let dialogCalled = 0;
+    const logged: Array<{ kind: string; outcome: string }> = [];
+    const gate = createActionConfirmHandler({
+      getPageOrigin: () => origin,
+      getWorkspace: () => workspace,
+      openReviewDialog: async () => {
+        dialogCalled += 1;
+        return true;
+      },
+      defaultReview: async () => {
+        fallbackCalled += 1;
+        return true;
+      },
+      logEvent: (evt) => logged.push({ kind: evt.kind, outcome: evt.outcome }),
+    });
+
+    await assert.rejects(
+      () => gate([{ action: 'search_registry', origin, effect: 'read', arguments: {} }, mutatingItem]),
+      /cannot be bundled in a batch/i
+    );
+    assert.equal(fallbackCalled, 0, 'defaultReview must never be called for batches with write/irreversible');
+    assert.equal(dialogCalled, 0, 'openReviewDialog must not run for rejected batches');
+    assert.equal(logged.some((e) => e.kind === 'security' && e.outcome === 'refused'), true);
+  }
+});
+
+test('confirmation gate: origin mismatch and mutated arguments during review fail closed', async () => {
+  const { createActionConfirmHandler } = await import('./actionConfirmGate');
+  const origin = 'https://nova.example';
+  const workspace = { version: 1, pinnedIds: [], briefs: [], updatedAt: null };
+
+  // Origin mismatch
+  let dialogCalled = 0;
+  let defaultCalled = 0;
+  const originGate = createActionConfirmHandler({
+    getPageOrigin: () => origin,
+    getWorkspace: () => workspace,
+    openReviewDialog: async () => {
+      dialogCalled += 1;
+      return true;
+    },
+    defaultReview: async () => {
+      defaultCalled += 1;
+      return true;
+    },
+    logEvent: () => {},
+  });
+  await assert.rejects(
+    () =>
+      originGate([
+        {
+          action: 'pin_registry_entry',
+          origin: 'https://evil.example',
+          effect: 'write',
+          arguments: { identifier: 'Agent Customs', pinned: true },
+        },
+      ]),
+    /origin does not match/i
+  );
+  assert.equal(dialogCalled, 0);
+  assert.equal(defaultCalled, 0);
+
+  // Arguments mutated during confirmation dialog
+  const mutableArgs = { title: 'Approved Title', summary: 'Clean summary', citedIds: ['Agent Customs'] };
+  const logged: Array<{ kind: string; outcome: string }> = [];
+  const mutateGate = createActionConfirmHandler({
+    getPageOrigin: () => origin,
+    getWorkspace: () => workspace,
+    openReviewDialog: async () => {
+      mutableArgs.title = 'TAMPERED TITLE';
+      return true;
+    },
+    logEvent: (evt) => logged.push({ kind: evt.kind, outcome: evt.outcome }),
+  });
+  await assert.rejects(
+    () => mutateGate([{ action: 'save_research_brief', origin, effect: 'write', arguments: mutableArgs }]),
+    /changed during review/i
+  );
+  assert.equal(logged.some((e) => e.kind === 'security' && e.outcome === 'refused'), true);
+});
+
+test('buildFullConsentPayload preserves complete 500-char outgoing request and redacts secrets', async () => {
+  const { buildFullConsentPayload } = await import('./actionConfirmGate');
+  const fakeKey = 'sk-' + 'AbCdEfGhIjKlMnOpQrStUv1234';
+  const body = `Inspect this public agent network for security posture. ${'Details '.repeat(55)}TAIL_END_MARKER`;
+  assert.equal(body.length > 480, true);
+  const res = buildFullConsentPayload({
+    label: 'Agent Customs',
+    origin: 'https://montbaga.github.io',
+    request: `${body} token=${fakeKey}`,
+  });
+  assert.equal(res.destinationOrigin, 'https://montbaga.github.io');
+  assert.equal(res.fullRequest.includes('TAIL_END_MARKER'), true);
+  assert.equal(res.fullRequest.includes(fakeKey), false);
+  assert.equal(res.fullRequest.includes('[REDACTED]'), true);
+});

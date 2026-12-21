@@ -1,7 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, KeyRound, RefreshCw } from 'lucide-react';
 import type { ConsentRecord, ExecutionEvent, WorkspaceState } from '../lib/types';
-import { classifyActionEffect, redactSecrets } from '../lib/validators';
+import { redactSecrets } from '../lib/validators';
+import {
+  buildConsentLogRecord,
+  buildFullConsentPayload,
+  createActionConfirmHandler,
+  type ActionConfirmItem,
+  type ConsentInfo,
+  type ReviewDialogContent,
+} from '../lib/actionConfirmGate';
 
 interface RuntimePanelProps {
   workspace: WorkspaceState;
@@ -19,22 +27,6 @@ interface RuntimePanelProps {
   visible: boolean;
 }
 
-interface ActionConfirmItem {
-  action: string;
-  origin: string;
-  effect: string;
-  arguments: Record<string, unknown>;
-}
-
-interface ConsentInfo {
-  label?: string;
-  name?: string;
-  host?: string;
-  origin?: string;
-  url?: string;
-  request?: string;
-}
-
 interface RuntimeEngine {
   mockLLM?: boolean;
   publisherFundedLLM?: boolean;
@@ -45,134 +37,7 @@ interface RuntimeEngine {
   onConsent?: (info: ConsentInfo) => Promise<string | void>;
 }
 
-function readPrecheck(workspace: WorkspaceState, action: string, args: Record<string, unknown>) {
-  if (action === 'save_research_brief') {
-    const title = typeof args.title === 'string' ? args.title.trim() : '';
-    const cited = Array.isArray(args.citedIds) ? args.citedIds : [];
-    if (!title || cited.length === 0) {
-      return { refusal: 'Saving a brief requires a non-empty title and at least one cited registry ID.' };
-    }
-    return {
-      title: 'Save research brief?',
-      sentence: `This will write "${title.slice(0, 80)}" to browser localStorage on this origin.`,
-      confirm: 'Approve write',
-      decline: 'Decline',
-      details: {
-        Action: action,
-        Effect: 'write (reversible)',
-        Destination: 'localStorage (nova_workspace_v1)',
-        'Cited entries': String(cited.length),
-        'Workspace version': `v${workspace.version}`,
-      },
-    };
-  }
-  if (action === 'update_brief_note') {
-    const target = workspace.briefs.find((b) => b.id === args.briefId);
-    if (!target) {
-      return { refusal: `Brief "${String(args.briefId || '')}" was not found.` };
-    }
-    return {
-      title: 'Update brief analyst note?',
-      sentence: `This will update the note on "${target.title}" in browser localStorage.`,
-      confirm: 'Approve write',
-      decline: 'Decline',
-      details: {
-        Action: action,
-        Effect: 'write (reversible)',
-        Destination: 'localStorage (nova_workspace_v1)',
-        'Brief title': target.title,
-        'Workspace version': `v${workspace.version}`,
-      },
-    };
-  }
-  if (action === 'pin_registry_entry') {
-    const identifier = typeof args.identifier === 'string' ? args.identifier.trim() : '';
-    if (!identifier || typeof args.pinned !== 'boolean') {
-      return { refusal: 'Pin action requires a non-empty identifier and boolean pinned flag.' };
-    }
-    return {
-      title: args.pinned ? 'Pin registry site?' : 'Unpin registry site?',
-      sentence: `This will ${args.pinned ? 'add' : 'remove'} "${identifier}" ${args.pinned ? 'to' : 'from'} your local shortlist.`,
-      confirm: 'Approve write',
-      decline: 'Decline',
-      details: {
-        Action: action,
-        Effect: 'write (reversible)',
-        Destination: 'localStorage (nova_workspace_v1)',
-        Target: identifier,
-        'Workspace version': `v${workspace.version}`,
-      },
-    };
-  }
-  if (action === 'remove_research_brief') {
-    const expected = args.expectedVersion;
-    if (typeof expected === 'number' && expected !== workspace.version) {
-      return { refusal: `Workspace changed (expected v${expected}, current v${workspace.version}). Reload briefs first.` };
-    }
-    const target = workspace.briefs.find((b) => b.id === args.briefId);
-    if (!target) {
-      return { refusal: `Brief "${String(args.briefId || '')}" was not found.` };
-    }
-    return {
-      title: 'Delete saved research brief?',
-      sentence: `This permanently deletes "${target.title}" from local browser storage. This action cannot be undone.`,
-      confirm: 'Delete brief',
-      decline: 'Keep brief',
-      details: {
-        Action: action,
-        Effect: 'irreversible',
-        Destination: 'localStorage (nova_workspace_v1)',
-        'Brief title': target.title,
-        Citations: `${target.citations.length} registry entry(ies)`,
-        'Workspace version': `v${workspace.version}`,
-      },
-    };
-  }
-  if (action === 'clear_saved_briefs') {
-    const expected = args.expectedVersion;
-    if (typeof expected === 'number' && expected !== workspace.version) {
-      return { refusal: `Workspace changed (expected v${expected}, current v${workspace.version}). Reload briefs first.` };
-    }
-    if (workspace.briefs.length === 0) {
-      return { refusal: 'There are no saved research briefs to clear.' };
-    }
-    return {
-      title: 'Clear all saved research briefs?',
-      sentence: `This permanently deletes all ${workspace.briefs.length} saved research brief(s). Pinned registry sites will remain.`,
-      confirm: 'Clear all briefs',
-      decline: 'Keep briefs',
-      details: {
-        Action: action,
-        Effect: 'irreversible',
-        Destination: 'localStorage (nova_workspace_v1)',
-        'Briefs to delete': String(workspace.briefs.length),
-        'Pinned sites kept': String(workspace.pinnedIds.length),
-        'Workspace version': `v${workspace.version}`,
-      },
-    };
-  }
-  return null;
-}
-
-function stableFreezeSnapshot(items: ActionConfirmItem[]): string {
-  return JSON.stringify(
-    items.map((item) => ({
-      action: item.action,
-      origin: item.origin,
-      effect: item.effect,
-      arguments: item.arguments,
-    }))
-  );
-}
-
-function openReviewDialog(content: {
-  title: string;
-  sentence: string;
-  confirm: string;
-  decline: string;
-  details: Record<string, string>;
-  exact: string;
-}): Promise<boolean> {
+function openReviewDialog(content: ReviewDialogContent): Promise<boolean> {
   return new Promise((resolve) => {
     const dialog = document.createElement('dialog');
     dialog.className = 'assistant-review';
@@ -204,6 +69,7 @@ function openReviewDialog(content: {
     summary.className = 'cursor-pointer font-medium';
     const pre = document.createElement('pre');
     pre.textContent = content.exact;
+    pre.className = 'max-h-60 overflow-auto';
     details.append(summary, pre);
 
     const actions = document.createElement('div');
@@ -227,6 +93,75 @@ function openReviewDialog(content: {
       const ok = dialog.returnValue === 'confirm';
       dialog.remove();
       resolve(ok);
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+    h2.focus();
+  });
+}
+
+function openFullConsentDialog(payload: ReturnType<typeof buildFullConsentPayload>): Promise<'allow' | 'decline'> {
+  return new Promise((resolve) => {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'assistant-review';
+    dialog.setAttribute('aria-labelledby', 'nova-consent-title');
+
+    const h2 = document.createElement('h2');
+    h2.id = 'nova-consent-title';
+    h2.textContent = `Allow external contact with ${payload.partnerLabel}?`;
+    h2.className = 'text-lg font-semibold text-slate-900';
+    h2.tabIndex = -1;
+
+    const p = document.createElement('p');
+    p.textContent =
+      'Review the exact destination origin and the complete outgoing request below. Nothing is truncated. Your API key and private workspace state are never sent to external partners.';
+    p.className = 'mt-2 text-sm text-slate-600';
+
+    const dl = document.createElement('dl');
+    const fields: Record<string, string> = {
+      Partner: payload.partnerLabel,
+      'Destination origin': payload.destinationOrigin,
+      'Request length': `${payload.requestCharCount} character(s)`,
+    };
+    for (const [label, value] of Object.entries(fields)) {
+      const dt = document.createElement('dt');
+      dt.textContent = label;
+      const dd = document.createElement('dd');
+      dd.textContent = value;
+      dl.append(dt, dd);
+    }
+
+    const details = document.createElement('details');
+    details.open = true;
+    const summary = document.createElement('summary');
+    summary.textContent = 'Complete outgoing request (full text)';
+    summary.className = 'cursor-pointer font-medium';
+    const pre = document.createElement('pre');
+    pre.textContent = payload.fullRequest || '(empty request)';
+    pre.className = 'max-h-60 overflow-auto whitespace-pre-wrap break-words';
+    details.append(summary, pre);
+
+    const actions = document.createElement('div');
+    actions.className = 'assistant-review-actions';
+
+    const declineBtn = document.createElement('button');
+    declineBtn.type = 'button';
+    declineBtn.className = 'assistant-review-decline';
+    declineBtn.textContent = 'Decline';
+    declineBtn.addEventListener('click', () => dialog.close('decline'));
+
+    const allowBtn = document.createElement('button');
+    allowBtn.type = 'button';
+    allowBtn.className = 'assistant-review-confirm';
+    allowBtn.textContent = 'Allow once';
+    allowBtn.addEventListener('click', () => dialog.close('allow'));
+
+    actions.append(declineBtn, allowBtn);
+    dialog.append(h2, p, dl, details, actions);
+    dialog.addEventListener('close', () => {
+      const decision = dialog.returnValue === 'allow' ? 'allow' : 'decline';
+      dialog.remove();
+      resolve(decision);
     });
     document.body.append(dialog);
     dialog.showModal();
@@ -298,151 +233,28 @@ export function RuntimePanel({
 
         const engine = booted.engine;
         const defaultReview = engine.onActionConfirm;
-        const defaultConsent = engine.onConsent;
 
-        engine.onActionConfirm = async (items: ActionConfirmItem[]) => {
-          const pageOrigin = window.location.origin;
-          if (!Array.isArray(items) || items.length === 0) {
-            return false;
-          }
+        engine.onActionConfirm = createActionConfirmHandler({
+          getPageOrigin: () => window.location.origin,
+          getWorkspace: () => workspaceRef.current,
+          openReviewDialog,
+          defaultReview,
+          logEvent: (evt) => logEventRef.current(evt),
+        });
 
-          // Fail closed on unexpected origins or bundled irreversible proposals.
-          for (const item of items) {
-            if (!item || typeof item.action !== 'string' || item.origin !== pageOrigin) {
-              logEventRef.current({
-                kind: 'security',
-                action: String(item?.action || 'unknown'),
-                effect: classifyActionEffect(String(item?.action || '')),
-                origin: String(item?.origin || 'unknown'),
-                outcome: 'refused',
-                detail: `Blocked action proposal from unauthorized origin "${String(item?.origin || 'unknown')}".`,
-              });
-              throw new Error('Blocked action proposal: origin does not match this site.');
-            }
-          }
-
-          const boundSnapshot = stableFreezeSnapshot(items);
-
-          if (items.length > 1) {
-            for (const item of items) {
-              if (classifyActionEffect(item.action) === 'irreversible') {
-                logEventRef.current({
-                  kind: 'security',
-                  action: item.action,
-                  effect: 'irreversible',
-                  origin: item.origin,
-                  outcome: 'refused',
-                  detail: 'Blocked bundled confirmation containing an irreversible local action.',
-                });
-                throw new Error('Nothing ran. Irreversible actions require their own confirmation dialog.');
-              }
-            }
-          }
-
-          let confirmed = false;
-          if (items.length === 1) {
-            const item = items[0];
-            const effect = classifyActionEffect(item.action);
-            if (effect === 'write' || effect === 'irreversible') {
-              const check = readPrecheck(workspaceRef.current, item.action, item.arguments || {});
-              if (check && 'refusal' in check) {
-                const reason = check.refusal || 'Action refused by precheck.';
-                logEventRef.current({
-                  kind: 'action',
-                  action: item.action,
-                  effect,
-                  origin: pageOrigin,
-                  outcome: 'refused',
-                  detail: reason,
-                });
-                throw new Error(reason);
-              }
-              const cleanDetails: Record<string, string> = check
-                ? Object.fromEntries(
-                    Object.entries(check.details).filter((pair): pair is [string, string] => typeof pair[1] === 'string')
-                  )
-                : {
-                    Action: item.action,
-                    Effect: effect,
-                    Origin: item.origin,
-                    Destination: 'localStorage (nova_workspace_v1)',
-                  };
-              confirmed = await openReviewDialog({
-                title: check?.title || `Confirm ${effect} action: ${item.action}`,
-                sentence:
-                  check?.sentence ||
-                  `Review the exact action, destination, and arguments below before allowing "${item.action}" to run.`,
-                confirm: check?.confirm || 'Approve action',
-                decline: check?.decline || 'Decline',
-                details: { Origin: item.origin, ...cleanDetails },
-                exact: redactSecrets(
-                  JSON.stringify(
-                    {
-                      action: item.action,
-                      effect,
-                      origin: item.origin,
-                      destination: 'localStorage (nova_workspace_v1)',
-                      arguments: item.arguments || {},
-                    },
-                    null,
-                    2
-                  )
-                ),
-              });
-            } else if (defaultReview) {
-              confirmed = await defaultReview(items);
-            }
-          } else if (defaultReview) {
-            confirmed = await defaultReview(items);
-          }
-
-          // Re-verify the approved proposal snapshot matches the original arguments byte-for-byte.
-          if (confirmed && stableFreezeSnapshot(items) !== boundSnapshot) {
-            logEventRef.current({
-              kind: 'security',
-              action: items.map((i) => i.action).join(','),
-              effect: 'irreversible',
-              origin: pageOrigin,
-              outcome: 'refused',
-              detail: 'Proposal arguments changed during confirmation; execution blocked.',
-            });
-            throw new Error('Action proposal changed during review; nothing ran.');
-          }
-
-          for (const item of items) {
-            logEventRef.current({
-              kind: 'action',
-              action: item.action,
-              effect: classifyActionEffect(item.action),
-              origin: item.origin,
-              outcome: confirmed ? 'allowed' : 'declined',
-              detail: confirmed
-                ? 'Visitor approved exact proposal snapshot.'
-                : 'Visitor declined confirmation dialog; nothing ran.',
-            });
-          }
-          return confirmed;
-        };
-
+        // Show app-level full-text consent dialog before any external peer call (no 140-char truncation).
         engine.onConsent = async (info: ConsentInfo) => {
-          const decisionRaw = defaultConsent ? await defaultConsent(info) : 'decline';
-          const decision = decisionRaw === 'allow' || decisionRaw === 'always' ? decisionRaw : 'decline';
-          const destOrigin = info.origin || (info.host ? `https://${info.host}` : 'unknown');
-          const partnerLabel = info.label || info.name || destOrigin;
-          onLogConsentRefSafe(logConsentRef.current, {
-            partnerLabel,
-            destinationOrigin: destOrigin,
-            requestPreview: redactSecrets(String(info.request || '').slice(0, 140)),
-            decision,
-          });
+          const payload = buildFullConsentPayload(info);
+          const decision = await openFullConsentDialog(payload);
+          onLogConsentRefSafe(logConsentRef.current, buildConsentLogRecord(payload, decision));
           logEventRef.current({
             kind: 'consent',
             action: 'peer_contact_consent',
-            origin: destOrigin,
-            outcome: decision === 'allow' ? 'allowed' : decision === 'always' ? 'always' : 'declined',
-            detail: `${partnerLabel}: visitor chose "${decision}".`,
+            origin: payload.destinationOrigin,
+            outcome: decision === 'allow' ? 'allowed' : 'declined',
+            detail: `${payload.partnerLabel}: visitor chose "${decision}" after viewing full ${payload.requestCharCount}-char request.`,
           });
-          return decisionRaw;
+          return decision;
         };
 
         // Mark custom chat input/send with data-agent-check for official conformance checker compatibility

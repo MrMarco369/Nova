@@ -606,8 +606,8 @@ export function SecurityPrivacyView() {
           </div>
           <ul className="text-xs text-amber-950 space-y-1.5 list-disc pl-4 leading-relaxed">
             <li>Consent is not proof of safety: partner replies are untrusted external data.</li>
-            <li>Both <code className="font-mono">write</code> and <code className="font-mono">irreversible</code> local actions pause for explicit confirmation showing action name, origin, destination, and complete arguments.</li>
-            <li>Consent cards show only the first 140 characters of a request; the partner receives all of it.</li>
+            <li>Both <code className="font-mono">write</code> and <code className="font-mono">irreversible</code> local actions must run individually and pause for explicit confirmation showing action name, origin, destination, and complete arguments. Multi-action batches containing mutations fail closed.</li>
+            <li>The app-level peer consent dialog displays the exact destination origin and the complete, untruncated outgoing request before any external contact.</li>
             <li>A partner that accepts a connection but hangs leaves the chat waiting until page reload.</li>
             <li>Published HOCON/JSON network instructions are public by design — never put secrets there.</li>
             <li>Stage 1 conformance PASS does not prove live peer interoperability or partner trust.</li>

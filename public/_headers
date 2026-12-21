@@ -2,13 +2,15 @@
   Access-Control-Allow-Origin: *
 /nova.network.json
   Access-Control-Allow-Origin: *
+/nova.hocon
+  Access-Control-Allow-Origin: *
 /links.json
   Access-Control-Allow-Origin: *
 /agent-mcp.json
   Access-Control-Allow-Origin: *
-/.well-known/nsdeploy.json
+/.well-known/*
   Access-Control-Allow-Origin: *
-/.well-known/nsdeploy-agent.json
+/bridge/agent-manifest.json
   Access-Control-Allow-Origin: *
 /data/agentic_registry.json
   Access-Control-Allow-Origin: *
