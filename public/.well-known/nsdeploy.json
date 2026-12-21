@@ -1,0 +1,18 @@
+{
+  "protocol": "nsdeploy-link/v1",
+  "exports": [
+    {
+      "network": "nova",
+      "front_man": "nova_coordinator",
+      "aliases": [
+        "nova",
+        "nova_coordinator"
+      ],
+      "url": "nova"
+    }
+  ],
+  "imports": [],
+  "link_updates": {
+    "mode": "browser-local"
+  }
+}

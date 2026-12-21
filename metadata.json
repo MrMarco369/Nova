@@ -1,0 +1,6 @@
+{
+  "name": "Project Nova",
+  "description": "Open Agentic Web multi-agent business research and interoperability platform grounded in the official 218-site public registry.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

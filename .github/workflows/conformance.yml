@@ -1,0 +1,75 @@
+name: Official Stage 1 Conformance Check
+
+on:
+  workflow_dispatch:
+    inputs:
+      site_url:
+        description: 'Public HTTPS URL of deployed Project Nova site (e.g. https://your-site.netlify.app/)'
+        required: true
+        type: string
+      scripted_only:
+        description: 'Run only scripted checks (skip real LLM request P2)'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  conformance:
+    name: Run conformance/check_site.mjs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout official agentic-web conformance checker
+        uses: actions/checkout@v4
+        with:
+          repository: cognizant-ai-labs/agentic-web
+          ref: main
+          path: agentic-web
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Chrome stable (120+)
+        id: chrome
+        uses: browser-actions/setup-chrome@v1
+        with:
+          chrome-version: stable
+
+      - name: Show runtime versions
+        run: |
+          node -v
+          "${{ steps.chrome.outputs.chrome-path }}" --version
+
+      - name: Run official Stage 1 conformance checker
+        env:
+          CONFORMANCE_OTARI_API_KEY: ${{ secrets.CONFORMANCE_OTARI_API_KEY }}
+          SITE_URL: ${{ inputs.site_url }}
+          SCRIPTED_ONLY: ${{ inputs.scripted_only }}
+        run: |
+          set -o pipefail
+          EXTRA_ARGS=""
+          if [ "$SCRIPTED_ONLY" = "true" ]; then
+            EXTRA_ARGS="--scripted-only"
+          elif [ -z "$CONFORMANCE_OTARI_API_KEY" ]; then
+            echo "Note: CONFORMANCE_OTARI_API_KEY secret is not configured; P2 real-request check may be skipped or need a key."
+          fi
+          mkdir -p conformance-output
+          node agentic-web/conformance/check_site.mjs "$SITE_URL" \
+            --chrome "${{ steps.chrome.outputs.chrome-path }}" \
+            $EXTRA_ARGS | tee conformance-output/result.txt
+
+      - name: Upload conformance output and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage1-conformance-report
+          path: |
+            conformance-output/
+            /tmp/stage1-page-check/
+          if-no-files-found: ignore
+          retention-days: 14

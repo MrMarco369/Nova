@@ -1,0 +1,190 @@
+@import "tailwindcss";
+
+:root {
+  --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-sans: "DM Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Official browser runtime theme variables */
+  --ns-primary: #1d4ed8;
+  --ns-accent: #1e40af;
+  --ns-bg: #ffffff;
+  --ns-surface: #f8fafc;
+  --ns-border: #e2e8f0;
+  --ns-text: #0f172a;
+  --ns-muted: #475569;
+}
+
+html,
+body {
+  font-family: var(--font-sans);
+  overflow-x: hidden;
+}
+
+h1,
+h2,
+h3,
+h4,
+.font-display {
+  font-family: var(--font-display);
+}
+
+code,
+pre,
+.font-mono {
+  font-family: var(--font-mono);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Official runtime slot styling inside AI Agent Workspace */
+#agent-app {
+  --ns-font: var(--font-sans);
+  --ns-bg: #ffffff;
+  --ns-fg: #0f172a;
+  --ns-primary: #1d4ed8;
+  --ns-accent: #1e40af;
+  --ns-border: #e2e8f0;
+  --ns-panelbg: #ffffff;
+  --ns-msgbg: #f1f5f9;
+  --ns-muted: #475569;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  width: 100%;
+  min-width: 0;
+}
+
+#agent-app.ns-composed-app [data-ns-slot="chat"] {
+  min-height: 460px;
+  height: 540px;
+}
+
+#agent-app .ns-chat {
+  background: var(--ns-bg);
+}
+
+#agent-app .ns-header {
+  flex-wrap: wrap;
+}
+
+#agent-app input[type="checkbox"],
+#agent-app input[type="radio"] {
+  width: auto;
+}
+
+#agent-app .ns-msg {
+  overflow-wrap: break-word;
+}
+
+#agent-app .ns-consent {
+  border: 1px solid #d97706;
+  background: #fffbeb;
+  border-radius: 0.75rem;
+  padding: 0.875rem;
+}
+
+#agent-app .ns-consent-actions {
+  flex-wrap: wrap;
+}
+
+#agent-app .ns-consent-actions button {
+  white-space: nowrap;
+}
+
+#agent-app button {
+  cursor: pointer;
+}
+
+#agent-app button:focus-visible,
+#agent-app input:focus-visible,
+#agent-app textarea:focus-visible,
+#agent-app select:focus-visible {
+  outline: 2px solid #1d4ed8;
+  outline-offset: 2px;
+}
+
+/* Confirmation dialog for irreversible actions */
+dialog.assistant-review {
+  max-width: 520px;
+  width: calc(100% - 2rem);
+  border: 1px solid #cbd5e1;
+  border-radius: 0.875rem;
+  padding: 1.5rem;
+  background: #ffffff;
+  color: #0f172a;
+  box-shadow: 0 20px 50px -12px rgba(15, 23, 42, 0.25);
+}
+
+dialog.assistant-review::backdrop {
+  background: rgba(15, 23, 42, 0.45);
+}
+
+dialog.assistant-review dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.375rem 1rem;
+  margin: 1rem 0;
+  padding: 0.75rem;
+  border-radius: 0.5rem;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  font-size: 0.875rem;
+}
+
+dialog.assistant-review dt {
+  color: #475569;
+  font-weight: 500;
+}
+
+dialog.assistant-review dd {
+  color: #0f172a;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+dialog.assistant-review details {
+  margin: 0.75rem 0 1.25rem;
+  font-size: 0.8125rem;
+  color: #475569;
+}
+
+dialog.assistant-review pre {
+  margin-top: 0.5rem;
+  padding: 0.75rem;
+  border-radius: 0.5rem;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  overflow-x: auto;
+  font-size: 0.75rem;
+  color: #0f172a;
+}
+
+.assistant-review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.625rem;
+  justify-content: flex-end;
+}
+
+.assistant-review-confirm {
+  background: #b91c1c;
+  color: #ffffff;
+  border: none;
+  border-radius: 0.5rem;
+  padding: 0.5rem 1rem;
+  font-weight: 600;
+  min-height: 40px;
+}
+
+.assistant-review-decline {
+  background: #f1f5f9;
+  color: #0f172a;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.5rem;
+  padding: 0.5rem 1rem;
+  font-weight: 500;
+  min-height: 40px;
+}
