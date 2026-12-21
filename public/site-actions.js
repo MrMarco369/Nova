@@ -6,13 +6,14 @@
  *
  * Effect classifications:
  * - read:         No state change.
- * - write:        Reversible workspace mutation (brief creation, note edit, pin toggle).
+ * - write:        Reversible workspace mutation (brief creation, note edit, pin toggle). Requires explicit confirmation.
  * - irreversible: Destructive removal requiring explicit runtime confirmation + read-only precheck.
  */
 
 const REGISTRY_URL = new URL("./data/agentic_registry.json", import.meta.url).href;
 const STORAGE_KEY = "nova_workspace_v1";
 const EVENT_NAME = "nova:workspace-updated";
+const UNSAFE_KEYS = new Set(["__proto__", "prototype", "constructor"]);
 
 let cachedRegistry = null;
 
@@ -23,6 +24,94 @@ function createEmptyWorkspace() {
     briefs: [],
     updatedAt: null,
   };
+}
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * Validates action arguments against the action's declared JSON Schema subset.
+ * Fails closed on unknown fields, unsafe keys, missing required fields, or type mismatches.
+ */
+export function validateActionArgs(schema, args, path = "arguments") {
+  if (!isPlainObject(schema) || schema.type !== "object") {
+    return { ok: false, reason: `Invalid schema definition for ${path}.` };
+  }
+  if (args === undefined || args === null) {
+    args = {};
+  }
+  if (!isPlainObject(args)) {
+    return { ok: false, reason: `${path} must be a JSON object.` };
+  }
+
+  function checkValue(rule, val, fieldPath) {
+    if (rule.type === "object") {
+      if (!isPlainObject(val)) return `${fieldPath} must be an object.`;
+      const required = Array.isArray(rule.required) ? rule.required : [];
+      for (const reqKey of required) {
+        if (!Object.hasOwn(val, reqKey)) return `Missing required field: ${fieldPath}.${reqKey}.`;
+      }
+      const props = isPlainObject(rule.properties) ? rule.properties : {};
+      for (const key of Object.keys(val)) {
+        if (UNSAFE_KEYS.has(key)) return `Unsafe field name rejected: ${fieldPath}.${key}.`;
+        if (!Object.hasOwn(props, key)) {
+          if (rule.additionalProperties === false) return `Unexpected field rejected: ${fieldPath}.${key}.`;
+          continue;
+        }
+        const err = checkValue(props[key], val[key], `${fieldPath}.${key}`);
+        if (err) return err;
+      }
+      return null;
+    }
+    if (rule.type === "array") {
+      if (!Array.isArray(val)) return `${fieldPath} must be an array.`;
+      if (Number.isFinite(rule.minItems) && val.length < rule.minItems) {
+        return `${fieldPath} requires at least ${rule.minItems} item(s).`;
+      }
+      if (Number.isFinite(rule.maxItems) && val.length > rule.maxItems) {
+        return `${fieldPath} allows at most ${rule.maxItems} item(s).`;
+      }
+      if (rule.items) {
+        for (let i = 0; i < val.length; i++) {
+          const err = checkValue(rule.items, val[i], `${fieldPath}[${i}]`);
+          if (err) return err;
+        }
+      }
+      return null;
+    }
+    if (rule.type === "string") {
+      if (typeof val !== "string") return `${fieldPath} must be a string.`;
+      if (Number.isFinite(rule.minLength) && val.length < rule.minLength) {
+        return `${fieldPath} must be at least ${rule.minLength} character(s).`;
+      }
+      if (Number.isFinite(rule.maxLength) && val.length > rule.maxLength) {
+        return `${fieldPath} must be at most ${rule.maxLength} character(s).`;
+      }
+      return null;
+    }
+    if (rule.type === "integer") {
+      if (typeof val !== "number" || !Number.isInteger(val)) return `${fieldPath} must be an integer.`;
+      if (Number.isFinite(rule.minimum) && val < rule.minimum) return `${fieldPath} must be >= ${rule.minimum}.`;
+      if (Number.isFinite(rule.maximum) && val > rule.maximum) return `${fieldPath} must be <= ${rule.maximum}.`;
+      return null;
+    }
+    if (rule.type === "number") {
+      if (typeof val !== "number" || !Number.isFinite(val)) return `${fieldPath} must be a finite number.`;
+      if (Number.isFinite(rule.minimum) && val < rule.minimum) return `${fieldPath} must be >= ${rule.minimum}.`;
+      if (Number.isFinite(rule.maximum) && val > rule.maximum) return `${fieldPath} must be <= ${rule.maximum}.`;
+      return null;
+    }
+    if (rule.type === "boolean") {
+      if (typeof val !== "boolean") return `${fieldPath} must be a boolean.`;
+      return null;
+    }
+    return `Unsupported schema type "${rule.type}" at ${fieldPath}.`;
+  }
+
+  const error = checkValue(schema, args, path);
+  if (error) return { ok: false, reason: error };
+  return { ok: true, value: args };
 }
 
 function loadWorkspace() {
@@ -43,23 +132,73 @@ function loadWorkspace() {
   }
 }
 
+/**
+ * Persists the updated workspace to localStorage and verifies the written version via read-back.
+ * Never reports success when storage is unavailable, throws, or fails read-back verification.
+ */
 function saveWorkspace(next) {
   const updated = {
     ...next,
     version: (Number.isInteger(next.version) ? next.version : 0) + 1,
     updatedAt: new Date().toISOString(),
   };
-  try {
-    if (typeof localStorage !== "undefined") {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
-    }
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new CustomEvent(EVENT_NAME, { detail: updated }));
-    }
-  } catch {
-    // Storage quota or private browsing; caller still receives updated state metadata.
+
+  if (typeof localStorage === "undefined" || typeof localStorage.setItem !== "function") {
+    return {
+      ok: false,
+      outcome: "failed",
+      reason: "Browser localStorage is unavailable; changes were not saved.",
+      workspace: null,
+    };
   }
-  return updated;
+
+  const serialized = JSON.stringify(updated);
+  try {
+    localStorage.setItem(STORAGE_KEY, serialized);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Storage write failed.";
+    return {
+      ok: false,
+      outcome: "failed",
+      reason: `Failed to persist workspace to localStorage: ${msg}. Changes were not saved.`,
+      workspace: null,
+    };
+  }
+
+  // Verify the write actually persisted with the expected version counter.
+  try {
+    const verifyRaw = localStorage.getItem(STORAGE_KEY);
+    if (typeof verifyRaw !== "string") {
+      return {
+        ok: false,
+        outcome: "unknown",
+        reason: "Storage write could not be confirmed after writing (read-back returned empty). Check saved briefs before retrying.",
+        workspace: null,
+      };
+    }
+    const parsed = JSON.parse(verifyRaw);
+    if (!parsed || parsed.version !== updated.version) {
+      return {
+        ok: false,
+        outcome: "unknown",
+        reason: "Storage read-back version did not match the write attempt. Check saved briefs before retrying.",
+        workspace: null,
+      };
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Read-back verification error.";
+    return {
+      ok: false,
+      outcome: "unknown",
+      reason: `Storage outcome is unknown after write (${msg}). Check saved briefs before retrying.`,
+      workspace: null,
+    };
+  }
+
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+    window.dispatchEvent(new CustomEvent(EVENT_NAME, { detail: updated }));
+  }
+  return { ok: true, outcome: "succeeded", workspace: updated };
 }
 
 async function getRegistry() {
@@ -102,16 +241,31 @@ function makeBriefId() {
   return `brief_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
+function registerValidated(actions, def) {
+  const originalExecute = def.execute;
+  actions.register({
+    ...def,
+    execute: async (rawArgs = {}, ctx) => {
+      const checked = validateActionArgs(def.inputSchema, rawArgs);
+      if (!checked.ok) {
+        return { ok: false, outcome: "failed", reason: checked.reason };
+      }
+      return originalExecute(checked.value, ctx);
+    },
+  });
+}
+
 export const NovaSiteStore = {
   STORAGE_KEY,
   EVENT_NAME,
   loadWorkspace,
   saveWorkspace,
   getRegistry,
+  validateActionArgs,
 };
 
 export function registerActions(actions) {
-  actions.register({
+  registerValidated(actions, {
     name: "get_registry_overview",
     description:
       "Read summary statistics, source commit metadata, and category breakdown for the official 218-site Open Agentic Web public registry. Changes nothing.",
@@ -137,7 +291,7 @@ export function registerActions(actions) {
     },
   });
 
-  actions.register({
+  registerValidated(actions, {
     name: "search_registry",
     description:
       "Search and filter the official Open Agentic Web registry dataset by text query, category, peer-callable hint, or local/no-key hint. Changes nothing.",
@@ -154,7 +308,7 @@ export function registerActions(actions) {
       },
       additionalProperties: false,
     },
-    execute: async (args = {}) => {
+    execute: async (args) => {
       try {
         const registry = await getRegistry();
         const query = typeof args.query === "string" ? args.query.trim().toLowerCase() : "";
@@ -205,7 +359,7 @@ export function registerActions(actions) {
     },
   });
 
-  actions.register({
+  registerValidated(actions, {
     name: "inspect_registry_entry",
     description:
       "Read full grounded metadata for one site from the official Open Agentic Web registry by exact id, name, URL, or network URL. Changes nothing.",
@@ -219,8 +373,8 @@ export function registerActions(actions) {
       required: ["identifier"],
       additionalProperties: false,
     },
-    execute: async (args = {}) => {
-      if (typeof args.identifier !== "string" || !args.identifier.trim()) {
+    execute: async (args) => {
+      if (!args.identifier.trim()) {
         return { ok: false, reason: "identifier must be a non-empty string." };
       }
       try {
@@ -248,7 +402,7 @@ export function registerActions(actions) {
     },
   });
 
-  actions.register({
+  registerValidated(actions, {
     name: "compare_registry_entries",
     description:
       "Compare 2 to 4 registry entries side-by-side using deterministic fields from the official dataset. Never invents prices or scores. Changes nothing.",
@@ -268,18 +422,15 @@ export function registerActions(actions) {
       required: ["identifiers"],
       additionalProperties: false,
     },
-    execute: async (args = {}) => {
-      if (!Array.isArray(args.identifiers) || args.identifiers.length < 2 || args.identifiers.length > 4) {
-        return { ok: false, reason: "Provide between 2 and 4 entry identifiers to compare." };
-      }
+    execute: async (args) => {
       try {
         const registry = await getRegistry();
         const resolved = [];
         const missing = [];
         for (const id of args.identifiers) {
-          const entry = findEntry(registry.entries, String(id));
+          const entry = findEntry(registry.entries, id);
           if (entry) resolved.push(entry);
-          else missing.push(String(id));
+          else missing.push(id);
         }
         if (resolved.length < 2) {
           return { ok: false, reason: "Fewer than 2 entries matched in the registry.", missing };
@@ -309,7 +460,7 @@ export function registerActions(actions) {
     },
   });
 
-  actions.register({
+  registerValidated(actions, {
     name: "get_workspace_briefs",
     description:
       "Read the visitor's locally saved research briefs, pinned registry entry ids, and current workspace version counter. Changes nothing.",
@@ -334,10 +485,10 @@ export function registerActions(actions) {
     },
   });
 
-  actions.register({
+  registerValidated(actions, {
     name: "save_research_brief",
     description:
-      "Save a structured, evidence-backed research brief locally in the browser workspace. Verifies every cited registry id exists before saving. Reversible write.",
+      "Save a structured, evidence-backed research brief locally in the browser workspace. Verifies every cited registry id exists before saving. Reversible write requiring explicit confirmation.",
     effect: "write",
     availability: "local-only",
     inputSchema: {
@@ -348,6 +499,7 @@ export function registerActions(actions) {
         citedIds: {
           type: "array",
           items: { type: "string" },
+          minItems: 1,
           description: "Exact registry entry ids or names referenced as evidence.",
         },
         limitations: { type: "string", description: "Missing information or verification caveats." },
@@ -355,32 +507,30 @@ export function registerActions(actions) {
       required: ["title", "summary", "citedIds"],
       additionalProperties: false,
     },
-    execute: async (args = {}) => {
-      const title = typeof args.title === "string" ? args.title.trim() : "";
-      const summary = typeof args.summary === "string" ? args.summary.trim() : "";
+    execute: async (args) => {
+      const title = args.title.trim();
+      const summary = args.summary.trim();
       if (!title || !summary) {
-        return { ok: false, reason: "title and summary are required." };
-      }
-      if (!Array.isArray(args.citedIds) || args.citedIds.length === 0) {
-        return { ok: false, reason: "At least one cited registry entry id or name is required." };
+        return { ok: false, outcome: "failed", reason: "title and summary must be non-empty strings." };
       }
       try {
         const registry = await getRegistry();
         const verifiedCitations = [];
         const invalidCitations = [];
         for (const rawId of args.citedIds) {
-          const found = findEntry(registry.entries, String(rawId));
+          const found = findEntry(registry.entries, rawId);
           if (found) {
             if (!verifiedCitations.some((c) => c.id === found.id)) {
               verifiedCitations.push({ id: found.id, name: found.name, url: found.url });
             }
           } else {
-            invalidCitations.push(String(rawId));
+            invalidCitations.push(rawId);
           }
         }
         if (invalidCitations.length > 0) {
           return {
             ok: false,
+            outcome: "failed",
             reason: `Rejected unsupported citation(s): ${invalidCitations.join(", ")}. Cite only verified registry entries.`,
           };
         }
@@ -390,27 +540,32 @@ export function registerActions(actions) {
           id: makeBriefId(),
           title: title.slice(0, 120),
           summary: summary.slice(0, 1500),
-          limitations: typeof args.limitations === "string" ? args.limitations.trim().slice(0, 500) : "Derived from static public registry metadata; live runtime checks not implied.",
+          limitations: typeof args.limitations === "string"
+            ? args.limitations.trim().slice(0, 500)
+            : "Derived from static public registry metadata; live runtime checks not implied.",
           citations: verifiedCitations,
           sourceCommit: registry.source.commit,
           note: "",
           createdAt: new Date().toISOString(),
         };
-        const updated = saveWorkspace({ ...ws, briefs: [brief, ...ws.briefs] });
+        const saved = saveWorkspace({ ...ws, briefs: [brief, ...ws.briefs] });
+        if (!saved.ok) {
+          return { ok: false, outcome: saved.outcome, reason: saved.reason };
+        }
         return {
           ok: true,
-          receipt: { action: "save_research_brief", briefId: brief.id, workspaceVersion: updated.version },
+          receipt: { action: "save_research_brief", briefId: brief.id, workspaceVersion: saved.workspace.version },
           brief,
         };
       } catch (err) {
-        return { ok: false, reason: err instanceof Error ? err.message : "Failed to save research brief." };
+        return { ok: false, outcome: "failed", reason: err instanceof Error ? err.message : "Failed to save research brief." };
       }
     },
   });
 
-  actions.register({
+  registerValidated(actions, {
     name: "update_brief_note",
-    description: "Add or update an analyst note on an existing saved research brief in local browser storage. Reversible write.",
+    description: "Add or update an analyst note on an existing saved research brief in local browser storage. Reversible write requiring explicit confirmation.",
     effect: "write",
     availability: "local-only",
     inputSchema: {
@@ -422,26 +577,29 @@ export function registerActions(actions) {
       required: ["briefId", "note"],
       additionalProperties: false,
     },
-    execute: async (args = {}) => {
+    execute: async (args) => {
       const ws = loadWorkspace();
       const idx = ws.briefs.findIndex((b) => b.id === args.briefId);
       if (idx === -1) {
-        return { ok: false, reason: `Brief "${args.briefId}" was not found.` };
+        return { ok: false, outcome: "failed", reason: `Brief "${args.briefId}" was not found.` };
       }
       const briefs = [...ws.briefs];
-      briefs[idx] = { ...briefs[idx], note: String(args.note ?? "").trim().slice(0, 800) };
-      const updated = saveWorkspace({ ...ws, briefs });
+      briefs[idx] = { ...briefs[idx], note: args.note.trim().slice(0, 800) };
+      const saved = saveWorkspace({ ...ws, briefs });
+      if (!saved.ok) {
+        return { ok: false, outcome: saved.outcome, reason: saved.reason };
+      }
       return {
         ok: true,
-        receipt: { action: "update_brief_note", briefId: args.briefId, workspaceVersion: updated.version },
+        receipt: { action: "update_brief_note", briefId: args.briefId, workspaceVersion: saved.workspace.version },
         brief: briefs[idx],
       };
     },
   });
 
-  actions.register({
+  registerValidated(actions, {
     name: "pin_registry_entry",
-    description: "Pin or unpin a verified registry site in the local workspace shortlist. Reversible write.",
+    description: "Pin or unpin a verified registry site in the local workspace shortlist. Reversible write requiring explicit confirmation.",
     effect: "write",
     availability: "local-only",
     inputSchema: {
@@ -453,32 +611,40 @@ export function registerActions(actions) {
       required: ["identifier", "pinned"],
       additionalProperties: false,
     },
-    execute: async (args = {}) => {
+    execute: async (args) => {
       try {
         const registry = await getRegistry();
         const found = findEntry(registry.entries, args.identifier);
         if (!found) {
-          return { ok: false, reason: `No registry entry matched "${args.identifier}".` };
+          return { ok: false, outcome: "failed", reason: `No registry entry matched "${args.identifier}".` };
         }
         const ws = loadWorkspace();
         const exists = ws.pinnedIds.includes(found.id);
         let pinnedIds = ws.pinnedIds;
         if (args.pinned === true && !exists) pinnedIds = [found.id, ...ws.pinnedIds];
         if (args.pinned === false && exists) pinnedIds = ws.pinnedIds.filter((id) => id !== found.id);
-        const updated = saveWorkspace({ ...ws, pinnedIds });
+        const saved = saveWorkspace({ ...ws, pinnedIds });
+        if (!saved.ok) {
+          return { ok: false, outcome: saved.outcome, reason: saved.reason };
+        }
         return {
           ok: true,
-          receipt: { action: "pin_registry_entry", entryId: found.id, pinned: Boolean(args.pinned), workspaceVersion: updated.version },
+          receipt: {
+            action: "pin_registry_entry",
+            entryId: found.id,
+            pinned: args.pinned,
+            workspaceVersion: saved.workspace.version,
+          },
           entryName: found.name,
-          pinnedCount: updated.pinnedIds.length,
+          pinnedCount: saved.workspace.pinnedIds.length,
         };
       } catch (err) {
-        return { ok: false, reason: err instanceof Error ? err.message : "Failed to update pin." };
+        return { ok: false, outcome: "failed", reason: err instanceof Error ? err.message : "Failed to update pin." };
       }
     },
   });
 
-  actions.register({
+  registerValidated(actions, {
     name: "remove_research_brief",
     description: "Permanently delete a single saved research brief from local browser storage. Requires explicit visitor confirmation.",
     effect: "irreversible",
@@ -492,28 +658,40 @@ export function registerActions(actions) {
       required: ["briefId"],
       additionalProperties: false,
     },
-    execute: async (args = {}) => {
+    execute: async (args) => {
       const ws = loadWorkspace();
       if (Number.isInteger(args.expectedVersion) && args.expectedVersion !== ws.version) {
-        return { ok: false, reason: `Workspace version mismatch (expected ${args.expectedVersion}, current ${ws.version}). Reload briefs first.` };
+        return {
+          ok: false,
+          outcome: "failed",
+          reason: `Workspace version mismatch (expected ${args.expectedVersion}, current ${ws.version}). Reload briefs first.`,
+        };
       }
       const target = ws.briefs.find((b) => b.id === args.briefId);
       if (!target) {
-        return { ok: false, reason: `Brief "${args.briefId}" does not exist.` };
+        return { ok: false, outcome: "failed", reason: `Brief "${args.briefId}" does not exist.` };
       }
-      const updated = saveWorkspace({
+      const saved = saveWorkspace({
         ...ws,
         briefs: ws.briefs.filter((b) => b.id !== args.briefId),
       });
+      if (!saved.ok) {
+        return { ok: false, outcome: saved.outcome, reason: saved.reason };
+      }
       return {
         ok: true,
-        receipt: { action: "remove_research_brief", deletedBriefId: target.id, deletedTitle: target.title, workspaceVersion: updated.version },
-        remainingBriefs: updated.briefs.length,
+        receipt: {
+          action: "remove_research_brief",
+          deletedBriefId: target.id,
+          deletedTitle: target.title,
+          workspaceVersion: saved.workspace.version,
+        },
+        remainingBriefs: saved.workspace.briefs.length,
       };
     },
   });
 
-  actions.register({
+  registerValidated(actions, {
     name: "clear_saved_briefs",
     description: "Permanently delete all saved research briefs from local browser storage. Requires explicit visitor confirmation.",
     effect: "irreversible",
@@ -525,19 +703,26 @@ export function registerActions(actions) {
       },
       additionalProperties: false,
     },
-    execute: async (args = {}) => {
+    execute: async (args) => {
       const ws = loadWorkspace();
       if (Number.isInteger(args.expectedVersion) && args.expectedVersion !== ws.version) {
-        return { ok: false, reason: `Workspace version mismatch (expected ${args.expectedVersion}, current ${ws.version}). Reload briefs first.` };
+        return {
+          ok: false,
+          outcome: "failed",
+          reason: `Workspace version mismatch (expected ${args.expectedVersion}, current ${ws.version}). Reload briefs first.`,
+        };
       }
       if (ws.briefs.length === 0) {
-        return { ok: false, reason: "There are no saved research briefs to clear." };
+        return { ok: false, outcome: "failed", reason: "There are no saved research briefs to clear." };
       }
       const count = ws.briefs.length;
-      const updated = saveWorkspace({ ...ws, briefs: [] });
+      const saved = saveWorkspace({ ...ws, briefs: [] });
+      if (!saved.ok) {
+        return { ok: false, outcome: saved.outcome, reason: saved.reason };
+      }
       return {
         ok: true,
-        receipt: { action: "clear_saved_briefs", deletedCount: count, workspaceVersion: updated.version },
+        receipt: { action: "clear_saved_briefs", deletedCount: count, workspaceVersion: saved.workspace.version },
       };
     },
   });

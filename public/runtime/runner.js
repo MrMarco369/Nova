@@ -244,8 +244,8 @@ export function websiteToolRefusal(ctx, action) {
     return "";
   }
   if (action.availability !== "local-only") return "not a local-only action";
-  if (action.effect === "irreversible" && typeof ctx.confirmWebsiteActions !== "function") {
-    return "irreversible, and the page has no confirmation dialog";
+  if ((action.effect === "irreversible" || action.effect === "write") && typeof ctx.confirmWebsiteActions !== "function") {
+    return `${action.effect}, and the page has no confirmation dialog`;
   }
   return "";
 }
@@ -547,8 +547,9 @@ export async function dispatchToolCall(ctx, entry, args, parentSpan, chain) {
     const plan = ctx.actions.prepare({ kind: "action", action: entry.ref, arguments: args });
     // The private keys the action reads go with the call, outside the model's arguments.
     plan[0].slyData = pickSlyData(ctx.slyData, registered.slyData.reads);
+    // Both write and irreversible local website actions require visitor confirmation (MVP 0.3 §3.1).
     // A partner's write is confirmed in the partner's own window, not on this page.
-    const confirm = registered.effect === "irreversible" && ctx.isTop
+    const confirm = (registered.effect === "irreversible" || registered.effect === "write") && ctx.isTop
       ? ctx.confirmWebsiteActions : async () => true;
     const receipts = await ctx.actions.execute(plan, confirm, crypto.randomUUID());
     const receipt = receipts?.[0];

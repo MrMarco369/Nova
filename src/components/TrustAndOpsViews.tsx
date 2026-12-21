@@ -606,7 +606,7 @@ export function SecurityPrivacyView() {
           </div>
           <ul className="text-xs text-amber-950 space-y-1.5 list-disc pl-4 leading-relaxed">
             <li>Consent is not proof of safety: partner replies are untrusted external data.</li>
-            <li>In the patched runtime, <code className="font-mono">write</code> actions run without a confirmation modal (only <code className="font-mono">irreversible</code> pauses).</li>
+            <li>Both <code className="font-mono">write</code> and <code className="font-mono">irreversible</code> local actions pause for explicit confirmation showing action name, origin, destination, and complete arguments.</li>
             <li>Consent cards show only the first 140 characters of a request; the partner receives all of it.</li>
             <li>A partner that accepts a connection but hangs leaves the chat waiting until page reload.</li>
             <li>Published HOCON/JSON network instructions are public by design — never put secrets there.</li>

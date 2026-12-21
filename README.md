@@ -39,6 +39,7 @@ CONFORMANCE_OTARI_API_KEY=<low-spend-test-key> node conformance/check_site.mjs h
 ## Security & Honest Limitations
 - BYOK API keys stay inside the visitor's browser, are sent only to the selected CORS-enabled model router, and are never included in public manifests, network definitions, or peer requests.
 - On `localhost`, `127.0.0.1`, and `[::1]`, the official reference runtime mirrors BYOK keys to a cookie readable by other local pages.
-- In the patched runtime, `write` actions execute without a confirmation modal (only `irreversible` actions pause for confirmation).
+- Both `write` and `irreversible` local actions now require explicit visitor confirmation displaying action name, effect, origin, destination, and complete arguments before running.
+- `saveWorkspace()` verifies localStorage persistence via read-back and returns `{ ok: false }` instead of fake success when storage is unavailable or fails.
 - Consent cards show only the first 140 characters of a request; the partner receives the entire request.
-- Official `conformance/check_site.mjs` Stage 1 execution with Chrome and a live public HTTPS URL has **not** yet been run from this build container.
+- Official `conformance/check_site.mjs` Stage 1 execution with Chrome and a live public HTTPS URL has **not** yet been run from this build container (see `.github/workflows/conformance.yml`, pinned to commit `59efd7299d35fc4b49153d3c8436178a2c523254`).

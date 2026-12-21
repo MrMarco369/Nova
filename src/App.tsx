@@ -76,7 +76,9 @@ function readWorkspace(): WorkspaceState {
   }
 }
 
-function writeWorkspace(next: WorkspaceState): WorkspaceState {
+function writeWorkspace(
+  next: WorkspaceState
+): { ok: true; workspace: WorkspaceState } | { ok: false; reason: string } {
   const updated: WorkspaceState = {
     ...next,
     version: next.version + 1,
@@ -84,10 +86,17 @@ function writeWorkspace(next: WorkspaceState): WorkspaceState {
   };
   try {
     localStorage.setItem(WORKSPACE_KEY, JSON.stringify(updated));
-  } catch {
-    // ignore storage errors
+    const verify = localStorage.getItem(WORKSPACE_KEY);
+    if (!verify || JSON.parse(verify)?.version !== updated.version) {
+      return { ok: false, reason: 'Workspace write could not be verified in localStorage. Check saved items before retrying.' };
+    }
+    return { ok: true, workspace: updated };
+  } catch (err) {
+    return {
+      ok: false,
+      reason: err instanceof Error ? `Failed to persist workspace: ${err.message}` : 'Browser localStorage write failed.',
+    };
   }
-  return updated;
 }
 
 function readHistory(): ExecutionEvent[] {
@@ -112,6 +121,7 @@ export default function App() {
   const [consents, setConsents] = useState<ConsentRecord[]>([]);
   const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
   const [deleteBriefId, setDeleteBriefId] = useState<string | null>(null);
+  const [storageError, setStorageError] = useState<string | null>(null);
 
   const [runtimeState, setRuntimeState] = useState<{
     state: 'loading' | 'ready' | 'needs_key' | 'error';
@@ -194,21 +204,33 @@ export default function App() {
 
   const handleTogglePin = useCallback(
     (entry: RegistryEntry) => {
-      setWorkspace((prev) => {
-        const isPinned = prev.pinnedIds.includes(entry.id);
-        const pinnedIds = isPinned
-          ? prev.pinnedIds.filter((id) => id !== entry.id)
-          : [entry.id, ...prev.pinnedIds];
-        const next = writeWorkspace({ ...prev, pinnedIds });
+      const current = readWorkspace();
+      const isPinned = current.pinnedIds.includes(entry.id);
+      const pinnedIds = isPinned
+        ? current.pinnedIds.filter((id) => id !== entry.id)
+        : [entry.id, ...current.pinnedIds];
+      const saved = writeWorkspace({ ...current, pinnedIds });
+      if (!saved.ok) {
+        setStorageError(saved.reason);
         logEvent({
           kind: 'action',
           action: 'pin_registry_entry',
           effect: 'write',
           origin: window.location.origin,
-          outcome: 'succeeded',
-          detail: `${isPinned ? 'Unpinned' : 'Pinned'} ${entry.name} (workspace v${next.version}).`,
+          outcome: 'error',
+          detail: saved.reason,
         });
-        return next;
+        return;
+      }
+      setStorageError(null);
+      setWorkspace(saved.workspace);
+      logEvent({
+        kind: 'action',
+        action: 'pin_registry_entry',
+        effect: 'write',
+        origin: window.location.origin,
+        outcome: 'succeeded',
+        detail: `${isPinned ? 'Unpinned' : 'Pinned'} ${entry.name} (workspace v${saved.workspace.version}).`,
       });
     },
     [logEvent]
@@ -216,6 +238,7 @@ export default function App() {
 
   const handleSaveComparisonBrief = useCallback(
     (entries: RegistryEntry[]) => {
+      const current = readWorkspace();
       const brief = {
         id: `brief_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
         title: `Comparison: ${entries.map((e) => e.name).slice(0, 3).join(' vs ')}`,
@@ -234,17 +257,28 @@ export default function App() {
         note: '',
         createdAt: new Date().toISOString(),
       };
-      setWorkspace((prev) => {
-        const next = writeWorkspace({ ...prev, briefs: [brief, ...prev.briefs] });
+      const saved = writeWorkspace({ ...current, briefs: [brief, ...current.briefs] });
+      if (!saved.ok) {
+        setStorageError(saved.reason);
         logEvent({
           kind: 'action',
           action: 'save_research_brief',
           effect: 'write',
           origin: window.location.origin,
-          outcome: 'succeeded',
-          detail: `Saved brief "${brief.title}" with ${brief.citations.length} verified citation(s) (v${next.version}).`,
+          outcome: 'error',
+          detail: saved.reason,
         });
-        return next;
+        return;
+      }
+      setStorageError(null);
+      setWorkspace(saved.workspace);
+      logEvent({
+        kind: 'action',
+        action: 'save_research_brief',
+        effect: 'write',
+        origin: window.location.origin,
+        outcome: 'succeeded',
+        detail: `Saved brief "${brief.title}" with ${brief.citations.length} verified citation(s) (v${saved.workspace.version}).`,
       });
       navigate('workspace');
     },
@@ -253,23 +287,39 @@ export default function App() {
 
   const handleDeleteBriefConfirmed = useCallback(
     (id: string) => {
-      const target = workspace.briefs.find((b) => b.id === id);
-      if (!target) return;
-      setWorkspace((prev) => {
-        const next = writeWorkspace({ ...prev, briefs: prev.briefs.filter((b) => b.id !== id) });
+      const current = readWorkspace();
+      const target = current.briefs.find((b) => b.id === id);
+      if (!target) {
+        setDeleteBriefId(null);
+        return;
+      }
+      const saved = writeWorkspace({ ...current, briefs: current.briefs.filter((b) => b.id !== id) });
+      if (!saved.ok) {
+        setStorageError(saved.reason);
         logEvent({
           kind: 'action',
           action: 'remove_research_brief',
           effect: 'irreversible',
           origin: window.location.origin,
-          outcome: 'succeeded',
-          detail: `Deleted brief "${target.title}" after visitor confirmation (v${next.version}).`,
+          outcome: 'error',
+          detail: saved.reason,
         });
-        return next;
+        setDeleteBriefId(null);
+        return;
+      }
+      setStorageError(null);
+      setWorkspace(saved.workspace);
+      logEvent({
+        kind: 'action',
+        action: 'remove_research_brief',
+        effect: 'irreversible',
+        origin: window.location.origin,
+        outcome: 'succeeded',
+        detail: `Deleted brief "${target.title}" after visitor confirmation (v${saved.workspace.version}).`,
       });
       setDeleteBriefId(null);
     },
-    [logEvent, workspace.briefs]
+    [logEvent]
   );
 
   const handleRunPrompt = useCallback(
@@ -408,6 +458,21 @@ export default function App() {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-6xl w-full mx-auto min-w-0">
+          {storageError && (
+            <div
+              role="alert"
+              className="mb-4 flex items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-900"
+            >
+              <span>{storageError}</span>
+              <button
+                type="button"
+                onClick={() => setStorageError(null)}
+                className="font-semibold underline shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
           {screen === 'landing' && <LandingView dataset={dataset} onNavigate={navigate} />}
 
           {screen === 'dashboard' && (

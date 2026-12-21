@@ -47,7 +47,7 @@ export const ACTION_CATALOG: ActionCatalogItem[] = [
     sharedViaBridge: false,
     ownerAgent: 'verification_agent',
     description: 'Creates a locally stored research brief after checking every cited ID exists in the registry.',
-    confirmation: 'Reversible write (runs without modal in patched runtime; audited in Execution History).',
+    confirmation: 'Reversible write (requires explicit confirmation dialog; audited in Execution History).',
   },
   {
     name: 'update_brief_note',
@@ -55,7 +55,7 @@ export const ACTION_CATALOG: ActionCatalogItem[] = [
     sharedViaBridge: false,
     ownerAgent: 'verification_agent',
     description: 'Updates an analyst note on an existing saved research brief in localStorage.',
-    confirmation: 'Reversible write (runs without modal in patched runtime; audited in Execution History).',
+    confirmation: 'Reversible write (requires explicit confirmation dialog; audited in Execution History).',
   },
   {
     name: 'pin_registry_entry',
@@ -63,7 +63,7 @@ export const ACTION_CATALOG: ActionCatalogItem[] = [
     sharedViaBridge: false,
     ownerAgent: 'verification_agent',
     description: 'Pins or unpins a verified registry site in the local workspace shortlist.',
-    confirmation: 'Reversible write (runs without modal in patched runtime; audited in Execution History).',
+    confirmation: 'Reversible write (requires explicit confirmation dialog; audited in Execution History).',
   },
   {
     name: 'remove_research_brief',

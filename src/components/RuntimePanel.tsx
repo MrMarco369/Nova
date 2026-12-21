@@ -46,6 +46,64 @@ interface RuntimeEngine {
 }
 
 function readPrecheck(workspace: WorkspaceState, action: string, args: Record<string, unknown>) {
+  if (action === 'save_research_brief') {
+    const title = typeof args.title === 'string' ? args.title.trim() : '';
+    const cited = Array.isArray(args.citedIds) ? args.citedIds : [];
+    if (!title || cited.length === 0) {
+      return { refusal: 'Saving a brief requires a non-empty title and at least one cited registry ID.' };
+    }
+    return {
+      title: 'Save research brief?',
+      sentence: `This will write "${title.slice(0, 80)}" to browser localStorage on this origin.`,
+      confirm: 'Approve write',
+      decline: 'Decline',
+      details: {
+        Action: action,
+        Effect: 'write (reversible)',
+        Destination: 'localStorage (nova_workspace_v1)',
+        'Cited entries': String(cited.length),
+        'Workspace version': `v${workspace.version}`,
+      },
+    };
+  }
+  if (action === 'update_brief_note') {
+    const target = workspace.briefs.find((b) => b.id === args.briefId);
+    if (!target) {
+      return { refusal: `Brief "${String(args.briefId || '')}" was not found.` };
+    }
+    return {
+      title: 'Update brief analyst note?',
+      sentence: `This will update the note on "${target.title}" in browser localStorage.`,
+      confirm: 'Approve write',
+      decline: 'Decline',
+      details: {
+        Action: action,
+        Effect: 'write (reversible)',
+        Destination: 'localStorage (nova_workspace_v1)',
+        'Brief title': target.title,
+        'Workspace version': `v${workspace.version}`,
+      },
+    };
+  }
+  if (action === 'pin_registry_entry') {
+    const identifier = typeof args.identifier === 'string' ? args.identifier.trim() : '';
+    if (!identifier || typeof args.pinned !== 'boolean') {
+      return { refusal: 'Pin action requires a non-empty identifier and boolean pinned flag.' };
+    }
+    return {
+      title: args.pinned ? 'Pin registry site?' : 'Unpin registry site?',
+      sentence: `This will ${args.pinned ? 'add' : 'remove'} "${identifier}" ${args.pinned ? 'to' : 'from'} your local shortlist.`,
+      confirm: 'Approve write',
+      decline: 'Decline',
+      details: {
+        Action: action,
+        Effect: 'write (reversible)',
+        Destination: 'localStorage (nova_workspace_v1)',
+        Target: identifier,
+        'Workspace version': `v${workspace.version}`,
+      },
+    };
+  }
   if (action === 'remove_research_brief') {
     const expected = args.expectedVersion;
     if (typeof expected === 'number' && expected !== workspace.version) {
@@ -61,6 +119,9 @@ function readPrecheck(workspace: WorkspaceState, action: string, args: Record<st
       confirm: 'Delete brief',
       decline: 'Keep brief',
       details: {
+        Action: action,
+        Effect: 'irreversible',
+        Destination: 'localStorage (nova_workspace_v1)',
         'Brief title': target.title,
         Citations: `${target.citations.length} registry entry(ies)`,
         'Workspace version': `v${workspace.version}`,
@@ -81,6 +142,9 @@ function readPrecheck(workspace: WorkspaceState, action: string, args: Record<st
       confirm: 'Clear all briefs',
       decline: 'Keep briefs',
       details: {
+        Action: action,
+        Effect: 'irreversible',
+        Destination: 'localStorage (nova_workspace_v1)',
         'Briefs to delete': String(workspace.briefs.length),
         'Pinned sites kept': String(workspace.pinnedIds.length),
         'Workspace version': `v${workspace.version}`,
@@ -88,6 +152,17 @@ function readPrecheck(workspace: WorkspaceState, action: string, args: Record<st
     };
   }
   return null;
+}
+
+function stableFreezeSnapshot(items: ActionConfirmItem[]): string {
+  return JSON.stringify(
+    items.map((item) => ({
+      action: item.action,
+      origin: item.origin,
+      effect: item.effect,
+      arguments: item.arguments,
+    }))
+  );
 }
 
 function openReviewDialog(content: {
@@ -123,8 +198,9 @@ function openReviewDialog(content: {
     }
 
     const details = document.createElement('details');
+    details.open = true;
     const summary = document.createElement('summary');
-    summary.textContent = 'Technical details';
+    summary.textContent = 'Exact action proposal & complete arguments';
     summary.className = 'cursor-pointer font-medium';
     const pre = document.createElement('pre');
     pre.textContent = content.exact;
@@ -226,9 +302,30 @@ export function RuntimePanel({
 
         engine.onActionConfirm = async (items: ActionConfirmItem[]) => {
           const pageOrigin = window.location.origin;
+          if (!Array.isArray(items) || items.length === 0) {
+            return false;
+          }
+
+          // Fail closed on unexpected origins or bundled irreversible proposals.
+          for (const item of items) {
+            if (!item || typeof item.action !== 'string' || item.origin !== pageOrigin) {
+              logEventRef.current({
+                kind: 'security',
+                action: String(item?.action || 'unknown'),
+                effect: classifyActionEffect(String(item?.action || '')),
+                origin: String(item?.origin || 'unknown'),
+                outcome: 'refused',
+                detail: `Blocked action proposal from unauthorized origin "${String(item?.origin || 'unknown')}".`,
+              });
+              throw new Error('Blocked action proposal: origin does not match this site.');
+            }
+          }
+
+          const boundSnapshot = stableFreezeSnapshot(items);
+
           if (items.length > 1) {
             for (const item of items) {
-              if (item.origin === pageOrigin && (item.action === 'remove_research_brief' || item.action === 'clear_saved_briefs')) {
+              if (classifyActionEffect(item.action) === 'irreversible') {
                 logEventRef.current({
                   kind: 'security',
                   action: item.action,
@@ -243,42 +340,73 @@ export function RuntimePanel({
           }
 
           let confirmed = false;
-          if (
-            items.length === 1 &&
-            items[0].origin === pageOrigin &&
-            (items[0].action === 'remove_research_brief' || items[0].action === 'clear_saved_briefs')
-          ) {
-            const check = readPrecheck(workspaceRef.current, items[0].action, items[0].arguments || {});
-            if (check && 'refusal' in check) {
-              const reason = check.refusal || 'Action refused by precheck.';
-              logEventRef.current({
-                kind: 'action',
-                action: items[0].action,
-                effect: 'irreversible',
-                origin: pageOrigin,
-                outcome: 'refused',
-                detail: reason,
-              });
-              throw new Error(reason);
-            }
-            if (check) {
-              const cleanDetails: Record<string, string> = {};
-              for (const [k, v] of Object.entries(check.details)) {
-                if (typeof v === 'string') cleanDetails[k] = v;
+          if (items.length === 1) {
+            const item = items[0];
+            const effect = classifyActionEffect(item.action);
+            if (effect === 'write' || effect === 'irreversible') {
+              const check = readPrecheck(workspaceRef.current, item.action, item.arguments || {});
+              if (check && 'refusal' in check) {
+                const reason = check.refusal || 'Action refused by precheck.';
+                logEventRef.current({
+                  kind: 'action',
+                  action: item.action,
+                  effect,
+                  origin: pageOrigin,
+                  outcome: 'refused',
+                  detail: reason,
+                });
+                throw new Error(reason);
               }
+              const cleanDetails: Record<string, string> = check
+                ? Object.fromEntries(
+                    Object.entries(check.details).filter((pair): pair is [string, string] => typeof pair[1] === 'string')
+                  )
+                : {
+                    Action: item.action,
+                    Effect: effect,
+                    Origin: item.origin,
+                    Destination: 'localStorage (nova_workspace_v1)',
+                  };
               confirmed = await openReviewDialog({
-                title: check.title,
-                sentence: check.sentence,
-                confirm: check.confirm,
-                decline: check.decline,
-                details: cleanDetails,
+                title: check?.title || `Confirm ${effect} action: ${item.action}`,
+                sentence:
+                  check?.sentence ||
+                  `Review the exact action, destination, and arguments below before allowing "${item.action}" to run.`,
+                confirm: check?.confirm || 'Approve action',
+                decline: check?.decline || 'Decline',
+                details: { Origin: item.origin, ...cleanDetails },
                 exact: redactSecrets(
-                  `${items[0].action} on ${items[0].origin} (${items[0].effect})\n${JSON.stringify(items[0].arguments, null, 2)}`
+                  JSON.stringify(
+                    {
+                      action: item.action,
+                      effect,
+                      origin: item.origin,
+                      destination: 'localStorage (nova_workspace_v1)',
+                      arguments: item.arguments || {},
+                    },
+                    null,
+                    2
+                  )
                 ),
               });
+            } else if (defaultReview) {
+              confirmed = await defaultReview(items);
             }
           } else if (defaultReview) {
             confirmed = await defaultReview(items);
+          }
+
+          // Re-verify the approved proposal snapshot matches the original arguments byte-for-byte.
+          if (confirmed && stableFreezeSnapshot(items) !== boundSnapshot) {
+            logEventRef.current({
+              kind: 'security',
+              action: items.map((i) => i.action).join(','),
+              effect: 'irreversible',
+              origin: pageOrigin,
+              outcome: 'refused',
+              detail: 'Proposal arguments changed during confirmation; execution blocked.',
+            });
+            throw new Error('Action proposal changed during review; nothing ran.');
           }
 
           for (const item of items) {
@@ -288,7 +416,9 @@ export function RuntimePanel({
               effect: classifyActionEffect(item.action),
               origin: item.origin,
               outcome: confirmed ? 'allowed' : 'declined',
-              detail: confirmed ? 'Visitor approved confirmation dialog.' : 'Visitor declined confirmation dialog.',
+              detail: confirmed
+                ? 'Visitor approved exact proposal snapshot.'
+                : 'Visitor declined confirmation dialog; nothing ran.',
             });
           }
           return confirmed;
