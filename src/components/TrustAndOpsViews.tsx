@@ -7,10 +7,14 @@ import {
   AI_PROVIDER_PRESETS,
   buildModelsProbeRequest,
   clearAllAiSettingsFromRuntime,
+  detectProviderPresetFromKey,
+  extractModelIdsFromResponse,
+  findMatchingPreset,
   formatSafeProviderError,
   getStoredAiKeyNames,
   loadActiveAiSettings,
   saveAiSettingsToRuntime,
+  validateAiBaseAndKey,
   validateAiEndpointConfig,
 } from '../lib/aiSettings';
 
@@ -479,17 +483,37 @@ export function ModelSettingsView({
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [probeResult, setProbeResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [discoveredModels, setDiscoveredModels] = useState<string[]>([]);
+  const [modelFilter, setModelFilter] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const storedProfileKeys = useMemo(() => getStoredAiKeyNames(), [message]);
+  const activePreset = useMemo(() => findMatchingPreset(baseUrl), [baseUrl]);
+  const detectedKeyPreset = useMemo(() => detectProviderPresetFromKey(apiKey), [apiKey]);
+  const showSwitchSuggestion =
+    detectedKeyPreset && (!activePreset || detectedKeyPreset.id !== activePreset.id);
 
   const applyPreset = (presetBaseUrl: string, presetModel: string) => {
     setBaseUrl(presetBaseUrl);
     setModel(presetModel);
+    setDiscoveredModels([]);
+    setModelFilter('');
     setErrorMsg(null);
     setProbeResult(null);
+  };
+
+  const activateCustomEndpoint = () => {
+    setBaseUrl('');
+    setModel('');
+    setDiscoveredModels([]);
+    setModelFilter('');
+    setErrorMsg(null);
+    setProbeResult(null);
+    window.setTimeout(() => {
+      document.getElementById('ai-base-url')?.focus();
+    }, 0);
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -521,53 +545,82 @@ export function ModelSettingsView({
     }
   };
 
-  const handleTestConnection = async () => {
+  const fetchLiveModels = async (
+    targetBaseUrl = baseUrl,
+    targetApiKey = apiKey,
+    targetModel = model
+  ) => {
     setErrorMsg(null);
     setProbeResult(null);
-    const checked = validateAiEndpointConfig({ baseUrl, model, apiKey });
+    setDiscoveredModels([]);
+    setModelFilter('');
+    const checked = validateAiBaseAndKey({ baseUrl: targetBaseUrl, apiKey: targetApiKey });
     if (!checked.ok) {
       setErrorMsg(checked.error);
       return;
     }
+    const matching = findMatchingPreset(checked.endpoint.baseUrl);
     setTesting(true);
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 10000);
     try {
-      const { url, init } = buildModelsProbeRequest(checked.config);
+      const { url, init } = buildModelsProbeRequest(checked.endpoint);
       const res = await fetch(url, { ...init, signal: controller.signal });
       if (!res.ok) {
         const body = await res.text().catch(() => '');
-        const cleanBody = formatSafeProviderError(new Error(body.slice(0, 180)), checked.config.apiKey);
+        const cleanBody = formatSafeProviderError(new Error(body.slice(0, 180)), checked.endpoint.apiKey);
+        if (res.status === 404 || res.status === 405) {
+          setProbeResult({
+            ok: false,
+            text: `${checked.endpoint.baseUrl}/models is not exposed by this provider (HTTP ${res.status}). Choose one of the preset models in the dropdown below or type a model name.`,
+          });
+          return;
+        }
         setProbeResult({
           ok: false,
-          text: `Provider answered HTTP ${res.status} from ${checked.config.baseUrl}/models.${cleanBody ? ` ${cleanBody}` : ''}`,
+          text: `Provider answered HTTP ${res.status} from ${checked.endpoint.baseUrl}/models.${cleanBody ? ` ${cleanBody}` : ''}`,
         });
         return;
       }
       let detail = '';
       try {
-        const json = (await res.json()) as { data?: Array<{ id?: string }> };
-        if (Array.isArray(json.data)) {
-          const found = json.data.some((m) => m?.id === checked.config.model);
-          detail = found
-            ? ` Listed ${json.data.length} model(s), including "${checked.config.model}".`
-            : ` Listed ${json.data.length} model(s).`;
+        const json = (await res.json()) as unknown;
+        const liveIds = extractModelIdsFromResponse(json);
+        if (liveIds.length > 0) {
+          setDiscoveredModels(liveIds);
+          const wanted = targetModel.trim();
+          const wantedClean = wanted.replace(/^models\//, '');
+          const matchedId = liveIds.find(
+            (id) => id === wanted || id.replace(/^models\//, '') === wantedClean
+          );
+          if (!wanted) {
+            setModel(liveIds[0]);
+            detail = ` Loaded ${liveIds.length} model(s) and selected "${liveIds[0]}". Pick another anytime below.`;
+          } else if (matchedId) {
+            detail = ` Loaded ${liveIds.length} model(s), including "${wanted}". You can switch models in the dropdown below.`;
+          } else {
+            detail = ` Loaded ${liveIds.length} model(s). Select one from the dropdown below.`;
+          }
         }
       } catch {
         // Provider returned 200 without JSON model array.
       }
       setProbeResult({
         ok: true,
-        text: `Connected straight from your browser to ${checked.config.baseUrl}/models (HTTP ${res.status}).${detail}`,
+        text: `Connected straight from your browser to ${checked.endpoint.baseUrl}/models (HTTP ${res.status}).${detail}`,
       });
     } catch (err) {
       const reason =
         err instanceof Error && err.name === 'AbortError'
           ? 'Request timed out after 10 seconds'
-          : formatSafeProviderError(err, checked.config.apiKey);
+          : formatSafeProviderError(err, checked.endpoint.apiKey);
+      const corsHint =
+        matching?.directBrowserCors === 'proxy_note'
+          ? ` ${matching.hint}`
+          : ' Check CORS headers or confirm this URL allows direct browser requests.';
       setProbeResult({
         ok: false,
-        text: `Direct browser request failed: ${reason}. Check CORS headers on this endpoint.`,
+        text: `Direct browser request failed: ${reason}.${corsHint}`,
       });
     } finally {
       window.clearTimeout(timer);
@@ -579,6 +632,8 @@ export function ModelSettingsView({
     const removed = clearAllAiSettingsFromRuntime();
     setApiKey('');
     setProbeResult(null);
+    setDiscoveredModels([]);
+    setModelFilter('');
     setErrorMsg(null);
     setMessage(
       `Removed ${removed} stored runtime/BYOK key item(s) from this browser. The runtime is resetting cleanly.`
@@ -587,35 +642,104 @@ export function ModelSettingsView({
     onProfilesCleared(removed);
   };
 
+  const availableSelectModels = useMemo(() => {
+    const base = discoveredModels.length > 0 ? discoveredModels : activePreset?.suggestedModels || [];
+    const filter = modelFilter.trim().toLowerCase();
+    const filtered = filter ? base.filter((m) => m.toLowerCase().includes(filter)) : base;
+    return filtered;
+  }, [discoveredModels, activePreset, modelFilter]);
+
+  const quickChips = (discoveredModels.length > 0 ? discoveredModels : activePreset?.suggestedModels || []).slice(0, 6);
+
   return (
     <div className="space-y-6 nova-enter">
       <div>
         <h1 className="font-display text-3xl font-bold text-[#0F172A]">AI Model Settings</h1>
         <p className="mt-1 text-sm text-[#475569]">
-          Built for small business owners and freelancers. Search and compare free with no key — or connect any
-          OpenAI-compatible endpoint straight from your browser. Your key never touches Project Nova&apos;s server.
+          Built for small business owners and freelancers. Search and compare free with no key — or connect Google AI Studio
+          (Gemini), NVIDIA NIM, OpenRouter, OpenAI, Groq, Anthropic, or any OpenAI-compatible endpoint straight from your
+          browser. Your key never touches Project Nova&apos;s server.
         </p>
       </div>
 
       <form onSubmit={handleSave} className="rounded-xl border border-slate-200 bg-white p-6 space-y-5">
         <div>
-          <p className="text-xs font-medium text-slate-600 mb-2">Quick presets (editable below)</p>
-          <div className="flex flex-wrap gap-2">
-            {AI_PROVIDER_PRESETS.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() => applyPreset(preset.baseUrl, preset.model)}
-                className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-800 hover:border-blue-600 hover:bg-blue-50 hover:text-blue-800 transition-colors min-h-[34px]"
-              >
-                {preset.label}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+            <p className="text-xs font-semibold text-slate-700">
+              1. Choose your AI provider preset (all fields remain editable below)
+            </p>
+            <button
+              type="button"
+              onClick={activateCustomEndpoint}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-blue-600 hover:text-blue-700 min-h-[30px]"
+            >
+              Custom URL
+            </button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+            {AI_PROVIDER_PRESETS.map((preset) => {
+              const selected = activePreset?.id === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  data-preset-id={preset.id}
+                  aria-pressed={selected}
+                  onClick={() => applyPreset(preset.baseUrl, preset.model)}
+                  className={`rounded-lg border px-3 py-2 text-left transition-colors min-h-[48px] ${
+                    selected
+                      ? 'border-blue-700 bg-blue-50 text-blue-950 ring-1 ring-blue-700'
+                      : 'border-slate-300 bg-slate-50 text-slate-800 hover:border-blue-600 hover:bg-blue-50/60 hover:text-blue-900'
+                  }`}
+                >
+                  <span className="block text-xs font-semibold leading-snug">{preset.label}</span>
+                  <span
+                    className={`block text-[11px] leading-tight mt-0.5 ${
+                      preset.directBrowserCors === 'proxy_note'
+                        ? 'text-amber-800 font-medium'
+                        : selected
+                        ? 'text-blue-800'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    {preset.shortNote}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="md:col-span-2">
+        {activePreset && (
+          <div
+            className={`rounded-lg border px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
+              activePreset.directBrowserCors === 'proxy_note'
+                ? 'border-amber-300 bg-amber-50 text-amber-950'
+                : 'border-slate-200 bg-slate-50 text-slate-700'
+            }`}
+          >
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <p className="font-semibold text-slate-900">
+                {activePreset.label} ({activePreset.keyPrefixLabel})
+              </p>
+              <p className="leading-relaxed">{activePreset.hint}</p>
+            </div>
+            {activePreset.keyUrl && safeExternalUrl(activePreset.keyUrl) !== '#' && (
+              <a
+                href={safeExternalUrl(activePreset.keyUrl)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-100 whitespace-nowrap"
+              >
+                Get {activePreset.label.split(' ')[0]} key
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+          </div>
+        )}
+
+        <div className="space-y-4">
+          <div>
             <label htmlFor="ai-base-url" className="block text-xs font-semibold text-slate-800 mb-1">
               OpenAI-compatible base URL
             </label>
@@ -625,7 +749,7 @@ export function ModelSettingsView({
               required
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.target.value)}
-              placeholder="https://api.openai.com/v1"
+              placeholder="https://generativelanguage.googleapis.com/v1beta/openai"
               autoComplete="off"
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-mono text-slate-900 focus:border-blue-600 focus:outline-none min-h-[42px]"
             />
@@ -635,24 +759,8 @@ export function ModelSettingsView({
           </div>
 
           <div>
-            <label htmlFor="ai-model-name" className="block text-xs font-semibold text-slate-800 mb-1">
-              Model name
-            </label>
-            <input
-              id="ai-model-name"
-              type="text"
-              required
-              value={model}
-              onChange={(e) => setModel(e.target.value)}
-              placeholder="alibaba/qwen3.8-flash"
-              autoComplete="off"
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-mono text-slate-900 focus:border-blue-600 focus:outline-none min-h-[42px]"
-            />
-          </div>
-
-          <div>
             <label htmlFor="ai-api-key" className="block text-xs font-semibold text-slate-800 mb-1">
-              API key
+              2. API key (paste your own key, then load or select a model below)
             </label>
             <div className="flex gap-2">
               <input
@@ -660,7 +768,7 @@ export function ModelSettingsView({
                 type={showKey ? 'text' : 'password'}
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
-                placeholder="Paste your provider key (optional for localhost)"
+                placeholder="Paste your key (AIza…, nvapi-…, sk-or-…, sk-proj-…, gsk_…)"
                 autoComplete="off"
                 spellCheck={false}
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-mono text-slate-900 focus:border-blue-600 focus:outline-none min-h-[42px]"
@@ -673,6 +781,140 @@ export function ModelSettingsView({
                 {showKey ? 'Hide' : 'Show'}
               </button>
             </div>
+            {showSwitchSuggestion && (
+              <div className="mt-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-950 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  Detected a <strong>{detectedKeyPreset.label}</strong> key prefix ({detectedKeyPreset.keyPrefixLabel}).
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    applyPreset(detectedKeyPreset.baseUrl, detectedKeyPreset.model);
+                    if (detectedKeyPreset.directBrowserCors === 'verified') {
+                      void fetchLiveModels(detectedKeyPreset.baseUrl, apiKey, detectedKeyPreset.model);
+                    }
+                  }}
+                  className="rounded-md bg-blue-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap"
+                >
+                  Use {detectedKeyPreset.label}
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label htmlFor="ai-model-select" className="text-xs font-semibold text-slate-800">
+                3. Select or type model
+                {discoveredModels.length > 0 && (
+                  <span className="ml-1.5 font-normal text-emerald-700">
+                    ({discoveredModels.length} live models loaded from your key)
+                  </span>
+                )}
+              </label>
+              <button
+                type="button"
+                disabled={testing}
+                onClick={() => fetchLiveModels()}
+                className="rounded-lg border border-blue-700 bg-white px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-60 min-h-[34px] whitespace-nowrap"
+              >
+                {testing ? 'Loading models…' : 'Load live models'}
+              </button>
+            </div>
+
+            {discoveredModels.length > 10 && (
+              <div>
+                <label htmlFor="ai-model-filter" className="sr-only">
+                  Filter loaded models
+                </label>
+                <input
+                  id="ai-model-filter"
+                  type="text"
+                  value={modelFilter}
+                  onChange={(e) => setModelFilter(e.target.value)}
+                  placeholder={`Filter ${discoveredModels.length} loaded models (e.g. flash, gpt, llama, claude)…`}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:border-blue-600 focus:outline-none min-h-[38px]"
+                />
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <select
+                  id="ai-model-select"
+                  aria-label="Select a model from provider list"
+                  value={availableSelectModels.includes(model) ? model : '__custom__'}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    if (next === '__custom__') {
+                      window.setTimeout(() => {
+                        document.getElementById('ai-model-name')?.focus();
+                      }, 0);
+                      return;
+                    }
+                    setModel(next);
+                  }}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-mono text-slate-900 focus:border-blue-600 focus:outline-none min-h-[42px]"
+                >
+                  {availableSelectModels.length === 0 ? (
+                    <option value="__custom__">Type a model or click Load live models</option>
+                  ) : (
+                    <>
+                      {availableSelectModels.map((candidate) => (
+                        <option key={candidate} value={candidate}>
+                          {candidate}
+                        </option>
+                      ))}
+                      <option value="__custom__">Custom model ID (type next)…</option>
+                    </>
+                  )}
+                </select>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  {discoveredModels.length > 0
+                    ? `Showing ${availableSelectModels.length} of ${discoveredModels.length} live model(s).`
+                    : 'Choose a popular model or click "Load live models" after entering your key.'}
+                </p>
+              </div>
+
+              <div>
+                <label htmlFor="ai-model-name" className="sr-only">
+                  Model name
+                </label>
+                <input
+                  id="ai-model-name"
+                  type="text"
+                  required
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                  placeholder="Or type any model ID (e.g. gemini-2.5-flash)"
+                  autoComplete="off"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-mono text-slate-900 focus:border-blue-600 focus:outline-none min-h-[42px]"
+                />
+                <p className="mt-1 text-[11px] text-slate-500">Exact model ID sent to the provider (editable).</p>
+              </div>
+            </div>
+
+            {quickChips.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                <span className="text-[11px] text-slate-500">
+                  {discoveredModels.length > 0 ? 'Quick pick:' : 'Popular:'}
+                </span>
+                {quickChips.map((candidate) => (
+                  <button
+                    key={candidate}
+                    type="button"
+                    onClick={() => setModel(candidate)}
+                    className={`rounded border px-2 py-0.5 text-[11px] font-mono transition-colors ${
+                      model === candidate
+                        ? 'border-blue-700 bg-blue-50 text-blue-900 font-semibold'
+                        : 'border-slate-200 bg-white text-slate-700 hover:border-blue-500'
+                    }`}
+                  >
+                    {candidate}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </div>
 
@@ -706,7 +948,7 @@ export function ModelSettingsView({
         {probeResult && (
           <p
             role="status"
-            className={`rounded-lg border px-3.5 py-2.5 text-xs font-medium ${
+            className={`rounded-lg border px-3.5 py-2.5 text-xs font-medium break-words ${
               probeResult.ok
                 ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
                 : 'border-red-200 bg-red-50 text-red-800'
@@ -716,7 +958,7 @@ export function ModelSettingsView({
           </p>
         )}
         {message && (
-          <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800">
+          <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800 break-words">
             {message}
           </p>
         )}
@@ -732,7 +974,7 @@ export function ModelSettingsView({
           <button
             type="button"
             disabled={testing}
-            onClick={handleTestConnection}
+            onClick={() => fetchLiveModels()}
             className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-60 min-h-[42px]"
           >
             {testing ? 'Testing…' : 'Test connection'}
@@ -776,12 +1018,21 @@ export function ModelSettingsView({
         )}
       </form>
 
-      <div className="rounded-xl border border-slate-200 bg-white p-6">
-        <h2 className="text-base font-semibold text-slate-900 mb-3">Compatible CORS-enabled router checklist</h2>
-        <ul className="space-y-2 text-sm text-slate-600 list-disc pl-5">
-          <li>Hosted Otari (<code className="font-mono text-xs">https://api.otari.ai/api/v1</code>) with <code className="font-mono text-xs">alibaba/qwen3.8-flash</code> (default).</li>
-          <li>OpenRouter, OpenAI, Groq, Together, or any OpenAI-compatible router that allows browser CORS requests.</li>
-          <li>Local Ollama (<code className="font-mono text-xs">http://localhost:11434/v1</code>) or LM Studio once CORS allows this site&apos;s origin.</li>
+      <div className="rounded-xl border border-slate-200 bg-white p-6 overflow-hidden">
+        <h2 className="text-base font-semibold text-slate-900 mb-3">Compatible AI providers &amp; CORS checklist</h2>
+        <ul className="space-y-2 text-sm text-slate-600 list-disc pl-5 break-words">
+          <li>
+            <strong>Google AI Studio (Gemini):</strong> <code className="font-mono text-xs break-all">https://generativelanguage.googleapis.com/v1beta/openai</code> (<code className="font-mono text-xs">AIza…</code> or <code className="font-mono text-xs">AQ.…</code> key) — direct browser CORS verified.
+          </li>
+          <li>
+            <strong>OpenRouter, OpenAI, Groq, Anthropic, Mistral, Together AI, DeepSeek, xAI, Perplexity, Otari (US/EU):</strong> all support direct OpenAI-compatible requests from your browser.
+          </li>
+          <li>
+            <strong>NVIDIA NIM:</strong> <code className="font-mono text-xs break-all">https://integrate.api.nvidia.com/v1</code> (<code className="font-mono text-xs">nvapi-…</code> key). Because NVIDIA&apos;s public edge omits <code className="font-mono text-xs break-all">Access-Control-Allow-Origin</code> for browser requests, use your own CORS gateway URL or run NVIDIA NIM models via OpenRouter if your browser blocks direct requests.
+          </li>
+          <li>
+            <strong>Local Ollama / LM Studio:</strong> <code className="font-mono text-xs break-all">http://localhost:11434/v1</code> once CORS allows this site&apos;s origin; API key optional.
+          </li>
           <li>Missing or refused keys stop inference immediately with a clear setup error instead of faking a reply.</li>
         </ul>
       </div>

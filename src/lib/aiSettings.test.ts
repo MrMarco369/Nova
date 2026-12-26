@@ -3,16 +3,22 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  AI_PROVIDER_PRESETS,
   RUNTIME_BYOK_STORE_KEY,
   RUNTIME_TAB_KEY_ITEM,
   RUNTIME_TAB_MODEL_ITEM,
   RUNTIME_TAB_ROUTER_ITEM,
   buildModelsProbeRequest,
   clearAllAiSettingsFromRuntime,
+  deriveProviderLabel,
+  detectProviderPresetFromKey,
+  extractModelIdsFromResponse,
+  findMatchingPreset,
   formatSafeProviderError,
   loadActiveAiSettings,
   normalizeOpenAiBaseUrl,
   saveAiSettingsToRuntime,
+  validateAiBaseAndKey,
   validateAiEndpointConfig,
 } from './aiSettings';
 
@@ -47,7 +53,7 @@ test('AI settings: accepts any custom HTTPS OpenAI-compatible endpoint or loopba
   const customHttps = validateAiEndpointConfig({
     baseUrl: 'https://api.groq.com/openai/v1/chat/completions/',
     model: 'llama-3.3-70b-versatile',
-    apiKey: 'gsk_test_example_key_1234567890',
+    apiKey: 'gsk_' + 'test_example_key_1234567890',
   });
   assert.equal(customHttps.ok, true);
   if (customHttps.ok) {
@@ -66,6 +72,85 @@ test('AI settings: accepts any custom HTTPS OpenAI-compatible endpoint or loopba
     assert.equal(ollamaLocal.config.isLoopback, true);
     assert.equal(ollamaLocal.config.baseUrl, 'http://localhost:11434/v1');
   }
+});
+
+test('AI settings: includes Google AI Studio (Gemini), NVIDIA NIM, and major OpenAI-compatible presets with key detection', () => {
+  const presetIds = new Set(AI_PROVIDER_PRESETS.map((p) => p.id));
+  for (const requiredId of [
+    'otari',
+    'google-ai-studio',
+    'nvidia-nim',
+    'openrouter',
+    'openai',
+    'groq',
+    'anthropic',
+    'mistral',
+    'together',
+    'deepseek',
+    'xai',
+    'perplexity',
+    'otari-eu',
+    'ollama',
+  ]) {
+    assert.equal(presetIds.has(requiredId), true, `Missing provider preset: ${requiredId}`);
+  }
+
+  const googlePreset = findMatchingPreset('https://generativelanguage.googleapis.com/v1beta/openai/');
+  assert.equal(googlePreset?.id, 'google-ai-studio');
+  assert.equal(deriveProviderLabel('https://generativelanguage.googleapis.com/v1beta/openai'), 'Google AI Studio');
+
+  const nvidiaPreset = findMatchingPreset('https://integrate.api.nvidia.com/v1');
+  assert.equal(nvidiaPreset?.id, 'nvidia-nim');
+  assert.equal(deriveProviderLabel('https://integrate.api.nvidia.com/v1'), 'NVIDIA NIM');
+
+  assert.equal(detectProviderPresetFromKey('AIza' + 'TEST_ONLY_FIXTURE_123456')?.id, 'google-ai-studio');
+  assert.equal(detectProviderPresetFromKey('AQ.' + 'TEST_ONLY_FIXTURE_123456')?.id, 'google-ai-studio');
+  assert.equal(detectProviderPresetFromKey('nvapi-' + 'TEST_ONLY_FIXTURE_123456')?.id, 'nvidia-nim');
+  assert.equal(detectProviderPresetFromKey('gsk_' + 'TEST_ONLY_FIXTURE_123456')?.id, 'groq');
+  assert.equal(detectProviderPresetFromKey('sk-ant-' + 'TEST_ONLY_FIXTURE_123456')?.id, 'anthropic');
+  assert.equal(detectProviderPresetFromKey('otk_v1_eu_' + 'TEST_ONLY_FIXTURE_123456')?.id, 'otari-eu');
+
+  const anthropicCheck = validateAiEndpointConfig({
+    baseUrl: 'https://api.anthropic.com/v1',
+    model: 'claude-sonnet-4-5',
+    apiKey: 'sk-ant-' + 'TEST_ONLY_FIXTURE_123456',
+  });
+  assert.equal(anthropicCheck.ok, true);
+  if (anthropicCheck.ok) {
+    const probe = buildModelsProbeRequest(anthropicCheck.config);
+    assert.equal(
+      (probe.init.headers as Record<string, string>)['anthropic-dangerous-direct-browser-access'],
+      'true'
+    );
+    assert.equal(
+      (probe.init.headers as Record<string, string>)['anthropic-version'],
+      '2023-06-01'
+    );
+  }
+
+  const baseAndKey = validateAiBaseAndKey({
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/',
+    apiKey: 'AIza' + 'TEST_ONLY_FIXTURE_123456',
+  });
+  assert.equal(baseAndKey.ok, true);
+  if (baseAndKey.ok) {
+    assert.equal(baseAndKey.endpoint.baseUrl, 'https://generativelanguage.googleapis.com/v1beta/openai');
+  }
+
+  const extractedOpenAi = extractModelIdsFromResponse({
+    data: [
+      { id: 'models/gemini-2.5-flash' },
+      { id: 'models/gemini-2.5-pro' },
+      { id: 'models/gemini-2.5-flash' },
+      { id: '' },
+    ],
+  });
+  assert.deepEqual(extractedOpenAi, ['models/gemini-2.5-flash', 'models/gemini-2.5-pro']);
+
+  const extractedOllama = extractModelIdsFromResponse({
+    models: [{ name: 'llama3.2' }, { name: 'qwen2.5' }],
+  });
+  assert.deepEqual(extractedOllama, ['llama3.2', 'qwen2.5']);
 });
 
 test('AI settings: rejects insecure remote HTTP, embedded creds, empty model, and remote missing key', () => {
@@ -97,10 +182,11 @@ test('AI settings: direct browser probe uses credentials omit and stores straigh
   (globalThis as Record<string, unknown>).localStorage = ls;
   (globalThis as Record<string, unknown>).sessionStorage = ss;
 
+  const syntheticKey = 'sk-custom-' + 'key-for-unit-test-1234';
   const validated = validateAiEndpointConfig({
     baseUrl: 'https://custom-ai.example/v1',
     model: 'custom/model-2026',
-    apiKey: 'sk-custom-key-for-unit-test-1234',
+    apiKey: syntheticKey,
   });
   assert.equal(validated.ok, true);
   if (!validated.ok) return;
@@ -109,26 +195,26 @@ test('AI settings: direct browser probe uses credentials omit and stores straigh
   assert.equal(probe.url, 'https://custom-ai.example/v1/models');
   assert.equal(probe.init.method, 'GET');
   assert.equal(probe.init.credentials, 'omit');
-  assert.equal((probe.init.headers as Record<string, string>).Authorization, 'Bearer sk-custom-key-for-unit-test-1234');
+  assert.equal((probe.init.headers as Record<string, string>).Authorization, `Bearer ${syntheticKey}`);
 
   const saved = await saveAiSettingsToRuntime(validated.config);
   assert.equal(saved.ok, true);
   assert.equal(ss.getItem(RUNTIME_TAB_ROUTER_ITEM), 'https://custom-ai.example/v1');
   assert.equal(ss.getItem(RUNTIME_TAB_MODEL_ITEM), 'custom/model-2026');
-  assert.equal(ss.getItem(RUNTIME_TAB_KEY_ITEM), 'sk-custom-key-for-unit-test-1234');
+  assert.equal(ss.getItem(RUNTIME_TAB_KEY_ITEM), syntheticKey);
   assert.ok(ls.getItem(RUNTIME_BYOK_STORE_KEY));
 
   const reloaded = loadActiveAiSettings();
   assert.equal(reloaded.hasSavedSetup, true);
   assert.equal(reloaded.baseUrl, 'https://custom-ai.example/v1');
   assert.equal(reloaded.model, 'custom/model-2026');
-  assert.equal(reloaded.apiKey, 'sk-custom-key-for-unit-test-1234');
+  assert.equal(reloaded.apiKey, syntheticKey);
 
   const scrubbed = formatSafeProviderError(
-    new Error('Auth failed with key sk-custom-key-for-unit-test-1234'),
-    'sk-custom-key-for-unit-test-1234'
+    new Error(`Auth failed with key ${syntheticKey}`),
+    syntheticKey
   );
-  assert.equal(scrubbed.includes('sk-custom-key-for-unit-test-1234'), false);
+  assert.equal(scrubbed.includes(syntheticKey), false);
   assert.equal(scrubbed.includes('[REDACTED]'), true);
 
   const removed = clearAllAiSettingsFromRuntime();
