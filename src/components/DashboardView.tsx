@@ -1,7 +1,7 @@
-import { ArrowRight, Bookmark, FileText, Network, Shield } from 'lucide-react';
-import type { ExecutionEvent, RegistryDataset, ScreenId, WorkspaceState } from '../lib/types';
-import { VERIFIED_PEERS } from '../lib/verifiedPeers';
-import { formatShortCommit } from '../lib/validators';
+import { useMemo, useState } from 'react';
+import { ArrowRight, Bookmark, Download, ExternalLink, FileText, Trash2 } from 'lucide-react';
+import type { ExecutionEvent, RegistryDataset, RegistryEntry, ScreenId, WorkspaceState } from '../lib/types';
+import { briefToMarkdown, downloadTextFile } from '../lib/formatters';
 
 interface DashboardViewProps {
   dataset: RegistryDataset | null;
@@ -14,6 +14,9 @@ interface DashboardViewProps {
     modelName?: string;
   };
   onNavigate: (screen: ScreenId) => void;
+  onExploreCategory: (category: string) => void;
+  onTogglePin: (entry: RegistryEntry) => void;
+  onDeleteBrief: (id: string) => void;
   onRunPrompt: (prompt: string) => void;
 }
 
@@ -23,203 +26,300 @@ export function DashboardView({
   events,
   runtimeState,
   onNavigate,
+  onExploreCategory,
+  onTogglePin,
+  onDeleteBrief,
   onRunPrompt,
 }: DashboardViewProps) {
-  const categories = dataset ? Object.entries(dataset.stats.categoryCounts).sort((a, b) => b[1] - a[1]) : [];
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  const pinnedEntries = useMemo(() => {
+    if (!dataset) return [];
+    return workspace.pinnedIds
+      .map((id) => dataset.entries.find((e) => e.id === id))
+      .filter((e): e is RegistryEntry => Boolean(e));
+  }, [dataset, workspace.pinnedIds]);
+
+  const categories = dataset
+    ? Object.entries(dataset.stats.categoryCounts).sort((a, b) => b[1] - a[1])
+    : [];
   const maxCount = categories.length ? Math.max(...categories.map(([, c]) => c)) : 1;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-8 nova-enter">
       {/* Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Dashboard</h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Live workspace state combined with the static official registry snapshot (commit{' '}
-            <span className="font-mono text-xs">{formatShortCommit(dataset?.source.commit || '')}</span>).
+          <h1 className="font-display text-3xl font-bold text-[#0F172A]">Saved &amp; insights</h1>
+          <p className="mt-1 text-sm text-[#475569]">
+            Everything you save stays privately inside this browser. Export any brief as a clean Markdown note.
           </p>
         </div>
         <button
           type="button"
-          onClick={() => onNavigate('workspace')}
-          className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 transition-colors min-h-[40px] whitespace-nowrap"
+          onClick={() => onNavigate('discovery')}
+          className="inline-flex items-center gap-2 rounded-xl bg-[#1D4ED8] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#1E40AF] transition-colors min-h-[42px] whitespace-nowrap"
         >
-          Open workspace
+          Find more sites
           <ArrowRight className="w-4 h-4" />
         </button>
       </div>
 
-      {/* Real KPI Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
-          <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Indexed public sites</span>
-            <Network className="w-4 h-4 text-slate-400" />
-          </div>
-          <p className="mt-2 text-2xl font-bold text-slate-900 tabular-nums">
+      {/* Concise Live Metrics */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="nova-card p-5">
+          <p className="text-xs text-[#64748B]">Saved websites</p>
+          <p className="mt-1.5 font-display text-3xl font-bold text-[#0F172A] tabular-nums">
+            {workspace.pinnedIds.length}
+          </p>
+        </div>
+        <div className="nova-card p-5">
+          <p className="text-xs text-[#64748B]">Research briefs</p>
+          <p className="mt-1.5 font-display text-3xl font-bold text-[#0F172A] tabular-nums">
+            {workspace.briefs.length}
+          </p>
+        </div>
+        <div className="nova-card p-5">
+          <p className="text-xs text-[#64748B]">Catalog sites</p>
+          <p className="mt-1.5 font-display text-3xl font-bold text-[#0F172A] tabular-nums">
             {dataset ? dataset.stats.totalSites : '—'}
           </p>
-          <p className="mt-1 text-xs text-slate-500">Static dataset · docs/agentic_websites.md</p>
         </div>
-
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
-          <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Saved research briefs</span>
-            <FileText className="w-4 h-4 text-slate-400" />
-          </div>
-          <p className="mt-2 text-2xl font-bold text-slate-900 tabular-nums">{workspace.briefs.length}</p>
-          <p className="mt-1 text-xs text-slate-500">Live browser storage · workspace v{workspace.version}</p>
-        </div>
-
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
-          <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Pinned registry sites</span>
-            <Bookmark className="w-4 h-4 text-slate-400" />
-          </div>
-          <p className="mt-2 text-2xl font-bold text-slate-900 tabular-nums">{workspace.pinnedIds.length}</p>
-          <p className="mt-1 text-xs text-slate-500">Live local shortlist</p>
-        </div>
-
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
-          <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Browser runtime status</span>
-            <Shield className="w-4 h-4 text-slate-400" />
-          </div>
-          <p className="mt-2 text-base font-semibold text-slate-900 leading-tight">
+        <div className="nova-card p-5">
+          <p className="text-xs text-[#64748B]">AI assistant</p>
+          <p className="mt-2 text-sm font-semibold text-[#0F172A] leading-snug">
             {runtimeState.state === 'ready'
-              ? 'Ready for inference'
+              ? 'Connected'
               : runtimeState.state === 'needs_key'
-              ? 'Waiting for BYOK key'
+              ? 'Needs API key'
               : runtimeState.state === 'error'
-              ? 'Runtime boot error'
-              : 'Booting runtime…'}
+              ? 'Needs attention'
+              : 'Starting…'}
           </p>
-          <p className="mt-1 text-xs text-slate-500 truncate">{runtimeState.modelName || 'alibaba/qwen3.8-flash'}</p>
         </div>
       </div>
 
-      {/* Category Distribution + Quick Actions */}
+      {/* Saved Websites */}
+      <section className="nova-card p-6 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="font-display text-lg font-bold text-[#0F172A] inline-flex items-center gap-2">
+            <Bookmark className="w-4 h-4 text-[#1D4ED8]" />
+            Saved websites ({pinnedEntries.length})
+          </h2>
+          <button
+            type="button"
+            onClick={() => onNavigate('discovery')}
+            className="text-xs font-semibold text-[#1D4ED8] hover:underline"
+          >
+            Browse directory →
+          </button>
+        </div>
+
+        {pinnedEntries.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-[#CBD2DF] bg-[#F7F8FA] p-6 text-center space-y-2">
+            <p className="text-sm font-medium text-[#0F172A]">No websites saved yet</p>
+            <p className="text-xs text-[#64748B]">
+              Click &ldquo;Save&rdquo; on any website in Explore or Home search to keep it here.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {pinnedEntries.map((entry) => (
+              <div
+                key={entry.id}
+                className="rounded-xl border border-[#E4E7EE] bg-[#F7F8FA] p-4 flex flex-col justify-between gap-3"
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-[#0F172A]">{entry.name}</h3>
+                    <button
+                      type="button"
+                      onClick={() => onTogglePin(entry)}
+                      className="text-xs font-medium text-[#64748B] hover:text-[#B91C1C]"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                  <p className="mt-0.5 text-xs text-[#64748B]">
+                    {entry.category} · {entry.author}
+                  </p>
+                </div>
+                <div className="flex items-center justify-between text-xs pt-2 border-t border-[#E4E7EE]">
+                  <button
+                    type="button"
+                    onClick={() => onRunPrompt(`Inspect ${entry.name} (${entry.id}) using grounded registry data.`)}
+                    className="font-semibold text-[#1D4ED8] hover:underline"
+                  >
+                    Ask AI agents
+                  </button>
+                  <a
+                    href={entry.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-[#475569] hover:text-[#0F172A]"
+                  >
+                    Visit
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Saved Research Briefs */}
+      <section className="nova-card p-6 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="font-display text-lg font-bold text-[#0F172A] inline-flex items-center gap-2">
+            <FileText className="w-4 h-4 text-[#1D4ED8]" />
+            Saved research briefs ({workspace.briefs.length})
+          </h2>
+        </div>
+
+        {workspace.briefs.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-[#CBD2DF] bg-[#F7F8FA] p-6 text-center space-y-2">
+            <p className="text-sm font-medium text-[#0F172A]">No research briefs yet</p>
+            <p className="text-xs text-[#64748B]">
+              Compare 2 or more sites and click &ldquo;Save as research brief&rdquo; to store a cited summary here.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {workspace.briefs.map((brief) => (
+              <div key={brief.id} className="rounded-xl border border-[#E4E7EE] bg-[#F7F8FA] p-4 space-y-2.5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#0F172A]">{brief.title}</h3>
+                    <p className="text-xs text-[#64748B]">
+                      {new Date(brief.createdAt).toLocaleString()} · {brief.citations.length} cited source(s)
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadTextFile(
+                          `${brief.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 48)}.md`,
+                          briefToMarkdown(brief)
+                        )
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#CBD2DF] bg-white px-2.5 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#F1F3F7]"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Export
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(brief.id)}
+                      aria-label={`Delete brief ${brief.title}`}
+                      className="rounded-lg p-1.5 text-[#64748B] hover:bg-[#FEF2F2] hover:text-[#B91C1C]"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+                <p className="text-xs sm:text-sm text-[#334155] leading-relaxed">{brief.summary}</p>
+                <p className="text-xs text-[#64748B]">
+                  Sources: {brief.citations.map((c) => c.name).join(' · ')}
+                </p>
+                {confirmDeleteId === brief.id && (
+                  <div className="pt-2.5 border-t border-[#E4E7EE] flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-medium text-[#B91C1C]">Delete this brief permanently?</span>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onDeleteBrief(brief.id);
+                          setConfirmDeleteId(null);
+                        }}
+                        className="rounded-lg bg-[#B91C1C] px-3 py-1.5 font-semibold text-white hover:bg-red-800"
+                      >
+                        Delete
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="rounded-lg border border-[#CBD2DF] bg-white px-3 py-1.5 font-medium text-[#0F172A]"
+                      >
+                        Keep
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Interactive Category Breakdown */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 rounded-xl border border-slate-200 bg-white p-6">
-          <div className="flex items-center justify-between gap-2 mb-4">
-            <h2 className="text-base font-semibold text-slate-900">Registry distribution by category</h2>
-            <span className="text-xs text-slate-500">Static dataset</span>
+        <div className="lg:col-span-2 nova-card p-6 space-y-4">
+          <div>
+            <h2 className="font-display text-lg font-bold text-[#0F172A]">Catalog topics</h2>
+            <p className="text-xs text-[#64748B]">Click any topic bar to jump straight to those sites.</p>
           </div>
           {categories.length === 0 ? (
-            <p className="text-sm text-slate-500">Loading dataset breakdown…</p>
+            <p className="text-sm text-[#64748B]">Loading topics…</p>
           ) : (
             <div className="space-y-3">
               {categories.map(([cat, count]) => (
-                <div key={cat} className="space-y-1">
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => onExploreCategory(cat)}
+                  className="w-full text-left group space-y-1.5"
+                >
                   <div className="flex items-center justify-between text-sm">
-                    <span className="text-slate-700 font-medium">{cat}</span>
-                    <span className="font-mono text-xs text-slate-600 tabular-nums">{count} sites</span>
+                    <span className="text-[#334155] font-medium group-hover:text-[#1D4ED8] transition-colors">
+                      {cat}
+                    </span>
+                    <span className="font-mono text-xs text-[#64748B] tabular-nums">{count} sites</span>
                   </div>
-                  <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
+                  <div className="h-2.5 w-full rounded-full bg-[#F1F3F7] overflow-hidden">
                     <div
-                      className="h-full rounded-full bg-blue-700 transition-all"
+                      className="h-full rounded-full bg-[#1D4ED8] group-hover:bg-[#1E40AF] transition-all"
                       style={{ width: `${Math.max(4, Math.round((count / maxCount) * 100))}%` }}
                     />
                   </div>
-                </div>
+                </button>
               ))}
             </div>
           )}
         </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
-          <h2 className="text-base font-semibold text-slate-900">Verified peer connections</h2>
-          <div className="divide-y divide-slate-100">
-            {VERIFIED_PEERS.map((peer) => (
-              <div key={peer.id} className="py-3 first:pt-0 last:pb-0">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-medium text-slate-900">{peer.label}</span>
-                  <span className="text-xs text-emerald-700 font-medium">
-                    {peer.checkStatus === 'OK' ? 'Verified' : 'Verified (warn)'}
-                  </span>
-                </div>
-                <p className="mt-0.5 text-xs font-mono text-slate-500 truncate">{peer.origin}</p>
-                <p className="mt-1 text-xs text-slate-600">{peer.sharedBridgeReads.length} read-only bridge actions</p>
-              </div>
-            ))}
-          </div>
-          <div className="pt-2 border-t border-slate-100 space-y-2">
-            <p className="text-xs font-medium text-slate-700">Try in Agent Workspace</p>
+        <div className="nova-card p-6 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-lg font-bold text-[#0F172A]">Recent activity</h2>
             <button
               type="button"
-              onClick={() => onRunPrompt('Give me an overview of the Open Agentic Web registry dataset and top categories.')}
-              className="w-full text-left rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-700 hover:bg-slate-50 transition-colors"
+              onClick={() => onNavigate('history')}
+              className="text-xs font-semibold text-[#1D4ED8] hover:underline"
             >
-              Summarize dataset categories
-            </button>
-            <button
-              type="button"
-              onClick={() => onRunPrompt('Compare Agent Customs and RungLab Trust Peer using grounded registry data.')}
-              className="w-full text-left rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-700 hover:bg-slate-50 transition-colors"
-            >
-              Compare verified peer networks
+              See all
             </button>
           </div>
-        </div>
-      </div>
-
-      {/* Recent Real Execution Events */}
-      <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-        <div className="flex items-center justify-between gap-2 px-6 py-4 border-b border-slate-200">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">Recent live execution events</h2>
-            <p className="text-xs text-slate-500">Observed directly in this browser session (no fabricated events).</p>
-          </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('history')}
-            className="text-xs font-medium text-blue-700 hover:underline whitespace-nowrap"
-          >
-            View full history
-          </button>
-        </div>
-        {events.length === 0 ? (
-          <div className="px-6 py-8 text-center text-sm text-slate-500">
-            No execution events recorded yet. Open the Agent Workspace or pin a registry entry to see live events.
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="bg-slate-50 text-xs font-medium text-slate-500 border-b border-slate-200">
-                <tr>
-                  <th className="px-6 py-2.5">Time</th>
-                  <th className="px-4 py-2.5">Action</th>
-                  <th className="px-4 py-2.5">Outcome</th>
-                  <th className="px-6 py-2.5">Detail</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {events.slice(0, 6).map((evt) => (
-                  <tr key={evt.id} className="hover:bg-slate-50">
-                    <td className="px-6 py-2.5 font-mono text-xs text-slate-500 whitespace-nowrap tabular-nums">
+          {events.length === 0 ? (
+            <p className="text-xs text-[#64748B] leading-relaxed">
+              Your real actions (saving sites, running checks, approving partner calls) appear here automatically.
+            </p>
+          ) : (
+            <div className="divide-y divide-[#E4E7EE]">
+              {events.slice(0, 6).map((evt) => (
+                <div key={evt.id} className="py-2.5 first:pt-0 last:pb-0 space-y-0.5">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-mono font-medium text-[#0F172A] truncate">{evt.action}</span>
+                    <span className="text-[#64748B] tabular-nums shrink-0">
                       {new Date(evt.timestamp).toLocaleTimeString()}
-                    </td>
-                    <td className="px-4 py-2.5 font-mono text-xs text-slate-900 whitespace-nowrap">{evt.action}</td>
-                    <td className="px-4 py-2.5 text-xs font-medium whitespace-nowrap">
-                      <span
-                        className={
-                          evt.outcome === 'succeeded' || evt.outcome === 'allowed' || evt.outcome === 'always'
-                            ? 'text-emerald-700'
-                            : evt.outcome === 'error' || evt.outcome === 'refused' || evt.outcome === 'declined'
-                            ? 'text-red-700'
-                            : 'text-slate-700'
-                        }
-                      >
-                        {evt.outcome}
-                      </span>
-                    </td>
-                    <td className="px-6 py-2.5 text-xs text-slate-600 max-w-md truncate">{evt.detail}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#475569] line-clamp-1">{evt.detail}</p>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

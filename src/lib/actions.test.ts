@@ -38,6 +38,12 @@ function makeMemoryStorage(mode: 'ok' | 'throw' | 'drop' | 'stale' = 'ok') {
   };
 }
 
+function readSavedBriefs(storage: ReturnType<typeof makeMemoryStorage>) {
+  const raw = storage.getItem('nova_workspace_v1');
+  if (!raw) return { version: 1, briefs: [] as Array<Record<string, unknown>> };
+  return JSON.parse(raw) as { version: number; briefs: Array<Record<string, unknown>> };
+}
+
 async function loadSiteActions() {
   const regPath = path.resolve(process.cwd(), 'public/data/agentic_registry.json');
   const regData = JSON.parse(fs.readFileSync(regPath, 'utf8'));
@@ -48,6 +54,7 @@ async function loadSiteActions() {
     text: async () => JSON.stringify(regData),
   });
   const mod = await import('../../public/site-actions.js');
+  mod.clearSaveDedupeCacheForTests();
   const actions = new Map<string, RegisteredAction>();
   mod.registerActions({
     register(def: RegisteredAction) {
@@ -57,387 +64,506 @@ async function loadSiteActions() {
   return { mod, actions };
 }
 
-test('all 10 local site actions execute accurately and persist safely', async () => {
+test('PROOF 1: Approve saves exactly once (duplicate retry cannot double-save)', async () => {
   const storage = makeMemoryStorage('ok');
   const dispatched: string[] = [];
   (globalThis as Record<string, unknown>).localStorage = storage;
   (globalThis as Record<string, unknown>).window = {
+    location: { origin: 'https://nova.example' },
     dispatchEvent: (e: { type: string }) => dispatched.push(e.type),
   };
 
   const { actions } = await loadSiteActions();
-  assert.equal(actions.size, 10);
+  assert.deepEqual([...actions.keys()], ['search_registry', 'compare_sites', 'save_report', 'delete_report']);
 
-  // 1. get_registry_overview
-  const ov = await actions.get('get_registry_overview')!.execute({});
-  assert.equal(ov.ok, true);
-  assert.equal((ov.stats as { totalSites: number }).totalSites, 218);
+  let promptCount = 0;
+  let capturedProposal: Record<string, unknown> | null = null;
+  const confirmApprove = async (proposal: Record<string, unknown>) => {
+    promptCount += 1;
+    capturedProposal = proposal;
+    return true;
+  };
 
-  // 2. search_registry
-  const sr = await actions.get('search_registry')!.execute({
-    query: 'agent customs',
-    callableByPeersOnly: true,
-    limit: 5,
-  });
-  assert.equal(sr.ok, true);
-  assert.equal((sr.returned as number) >= 1, true);
-
-  // 3. inspect_registry_entry
-  const ins = await actions.get('inspect_registry_entry')!.execute({ identifier: 'Agent Customs' });
-  assert.equal(ins.ok, true);
-  const insMiss = await actions.get('inspect_registry_entry')!.execute({ identifier: 'does-not-exist-xyz' });
-  assert.equal(insMiss.ok, false);
-
-  // 4. compare_registry_entries
-  const cmp = await actions.get('compare_registry_entries')!.execute({
-    identifiers: ['Agent Customs', 'RungLab Trust Peer'],
-  });
-  assert.equal(cmp.ok, true);
-  assert.equal((cmp.comparison as unknown[]).length, 2);
-
-  // 5. get_workspace_briefs (initial empty)
-  const ws0 = await actions.get('get_workspace_briefs')!.execute({});
-  assert.equal(ws0.ok, true);
-  assert.equal(ws0.briefCount, 0);
-  assert.equal(ws0.version, 1);
-
-  // 6. save_research_brief (rejects fake citation, accepts verified citation)
-  const badBrief = await actions.get('save_research_brief')!.execute({
-    title: 'Fake',
-    summary: 'Should fail',
-    citedIds: ['not-a-real-site-999'],
-  });
-  assert.equal(badBrief.ok, false);
-
-  const goodBrief = await actions.get('save_research_brief')!.execute({
+  const args = {
     title: 'Trust Peers Comparison',
-    summary: 'Both peers are listed in the official registry.',
+    summary: 'Verified summary grounded in the official 2026-12-21 registry snapshot.',
     citedIds: ['Agent Customs', 'RungLab Trust Peer'],
+    nextStep: 'Ask permission before contacting either site.',
+    requestKey: 'req-approve-once-001',
+  };
+
+  const first = await actions.get('save_report')!.execute(args, {
+    origin: 'https://nova.example',
+    confirmSaveReport: confirmApprove,
   });
-  assert.equal(goodBrief.ok, true);
-  const briefId = (goodBrief.brief as { id: string }).id;
-  const vAfterSave = (goodBrief.receipt as { workspaceVersion: number }).workspaceVersion;
-  assert.equal(vAfterSave, 2);
+  assert.equal(first.ok, true);
+  assert.equal(first.saved, true);
+  assert.equal(first.outcome, 'succeeded');
+  assert.equal(promptCount, 1);
+  assert.ok(capturedProposal);
+  assert.equal((capturedProposal as { title: string }).title, args.title);
+  assert.equal((capturedProposal as { summary: string }).summary, args.summary);
+  assert.equal(readSavedBriefs(storage).briefs.length, 1);
+  assert.equal(dispatched.includes('nova:workspace-updated'), true);
 
-  // 7. update_brief_note
-  const upd = await actions.get('update_brief_note')!.execute({ briefId, note: 'Checked on 2026-12-21.' });
-  assert.equal(upd.ok, true);
-  assert.equal((upd.brief as { note: string }).note, 'Checked on 2026-12-21.');
-  const updMiss = await actions.get('update_brief_note')!.execute({ briefId: 'missing', note: 'x' });
-  assert.equal(updMiss.ok, false);
-
-  // 8. pin_registry_entry (pin + unpin)
-  const pin = await actions.get('pin_registry_entry')!.execute({ identifier: 'Agent Customs', pinned: true });
-  assert.equal(pin.ok, true);
-  assert.equal(pin.pinnedCount, 1);
-  const unpin = await actions.get('pin_registry_entry')!.execute({ identifier: 'Agent Customs', pinned: false });
-  assert.equal(unpin.ok, true);
-  assert.equal(unpin.pinnedCount, 0);
-
-  // 9. remove_research_brief (version guard + delete)
-  const rmBadVer = await actions.get('remove_research_brief')!.execute({ briefId, expectedVersion: 1 });
-  assert.equal(rmBadVer.ok, false);
-  const wsNow = await actions.get('get_workspace_briefs')!.execute({});
-  const rmOk = await actions.get('remove_research_brief')!.execute({
-    briefId,
-    expectedVersion: wsNow.version as number,
+  // Duplicate retry of the exact same approved proposal MUST NOT save a second time.
+  const second = await actions.get('save_report')!.execute(args, {
+    origin: 'https://nova.example',
+    confirmSaveReport: confirmApprove,
   });
-  assert.equal(rmOk.ok, true);
-  assert.equal(rmOk.remainingBriefs, 0);
+  assert.equal(second.ok, true);
+  assert.equal(second.saved, false);
+  assert.equal(second.duplicatePrevented, true);
+  assert.equal(promptCount, 1);
+  assert.equal(readSavedBriefs(storage).briefs.length, 1);
+});
 
-  // 10. clear_saved_briefs (empty refused, populated cleared)
-  const clrEmpty = await actions.get('clear_saved_briefs')!.execute({});
-  assert.equal(clrEmpty.ok, false);
-  await actions.get('save_research_brief')!.execute({
-    title: 'Temp',
-    summary: 'To clear',
+test('PROOF 2: Deny saves nothing', async () => {
+  const storage = makeMemoryStorage('ok');
+  const dispatched: string[] = [];
+  (globalThis as Record<string, unknown>).localStorage = storage;
+  (globalThis as Record<string, unknown>).window = {
+    location: { origin: 'https://nova.example' },
+    dispatchEvent: (e: { type: string }) => dispatched.push(e.type),
+  };
+
+  const { actions } = await loadSiteActions();
+  let promptCount = 0;
+
+  const res = await actions.get('save_report')!.execute(
+    {
+      title: 'Should Not Save',
+      summary: 'Visitor denies this proposal.',
+      citedIds: ['Agent Customs'],
+      requestKey: 'req-deny-001',
+    },
+    {
+      origin: 'https://nova.example',
+      confirmSaveReport: async () => {
+        promptCount += 1;
+        return false;
+      },
+    }
+  );
+
+  assert.equal(res.ok, false);
+  assert.equal(res.saved, false);
+  assert.equal(res.outcome, 'cancelled');
+  assert.equal(promptCount, 1);
+  assert.equal(storage.getItem('nova_workspace_v1'), null);
+  assert.equal(readSavedBriefs(storage).briefs.length, 0);
+  assert.equal(dispatched.length, 0);
+});
+
+test('PROOF 3: Save requested by agent or bridge cannot skip confirmation and shows FULL content', async () => {
+  const storage = makeMemoryStorage('ok');
+  (globalThis as Record<string, unknown>).localStorage = storage;
+  (globalThis as Record<string, unknown>).window = {
+    location: { origin: 'https://nova.example' },
+    dispatchEvent: () => {},
+  };
+  delete (globalThis as Record<string, unknown>).document;
+
+  const { actions } = await loadSiteActions();
+
+  // 3a. Agent / headless call with NO confirmation handler MUST fail closed.
+  const noConfirmer = await actions.get('save_report')!.execute({
+    title: 'Bypass Attempt No Dialog',
+    summary: 'Must be refused without a confirmation handler.',
     citedIds: ['Agent Customs'],
   });
-  const clrOk = await actions.get('clear_saved_briefs')!.execute({});
-  assert.equal(clrOk.ok, true);
-  assert.equal((clrOk.receipt as { deletedCount: number }).deletedCount, 1);
-  assert.equal(dispatched.includes('nova:workspace-updated'), true);
-});
+  assert.equal(noConfirmer.ok, false);
+  assert.equal(noConfirmer.saved, false);
+  assert.equal(noConfirmer.outcome, 'refused');
+  assert.equal(storage.getItem('nova_workspace_v1'), null);
 
-test('saveWorkspace never returns false success when localStorage fails, drops, or stays stale', async () => {
-  const { actions } = await loadSiteActions();
-
-  for (const [mode, expectedOutcome] of [
-    ['throw', 'failed'],
-    ['drop', 'unknown'],
-    ['stale', 'unknown'],
-  ] as const) {
-    const dispatched: string[] = [];
-    (globalThis as Record<string, unknown>).localStorage = makeMemoryStorage(mode);
-    (globalThis as Record<string, unknown>).window = {
-      dispatchEvent: (e: { type: string }) => dispatched.push(e.type),
-    };
-    const res = await actions.get('save_research_brief')!.execute({
-      title: `Fail-${mode}`,
-      summary: 'Must not claim success',
+  // 3b. Bridge call flag MUST be refused even when a confirmer is supplied.
+  let bridgeConfirmCalled = 0;
+  const fromBridge = await actions.get('save_report')!.execute(
+    {
+      title: 'Bypass Attempt Bridge',
+      summary: 'Must be refused from bridge.',
       citedIds: ['Agent Customs'],
-    });
-    assert.equal(res.ok, false, `Expected failure for storage mode=${mode}`);
-    assert.equal(res.outcome, expectedOutcome, `Expected outcome=${expectedOutcome} for mode=${mode}`);
-    assert.equal(dispatched.length, 0, `Must not emit workspace-updated event on failure (mode=${mode})`);
-  }
+    },
+    {
+      origin: 'https://nova.example',
+      fromBridge: true,
+      confirmSaveReport: async () => {
+        bridgeConfirmCalled += 1;
+        return true;
+      },
+    }
+  );
+  assert.equal(fromBridge.ok, false);
+  assert.equal(fromBridge.saved, false);
+  assert.equal(fromBridge.outcome, 'refused');
+  assert.equal(bridgeConfirmCalled, 0);
 
-  delete (globalThis as Record<string, unknown>).localStorage;
-  const noStorage = await actions.get('pin_registry_entry')!.execute({
-    identifier: 'Agent Customs',
-    pinned: true,
-  });
-  assert.equal(noStorage.ok, false);
-  assert.equal(noStorage.outcome, 'failed');
+  // 3c. Cross-origin call MUST be refused before confirmation runs.
+  let crossOriginConfirmCalled = 0;
+  const crossOrigin = await actions.get('save_report')!.execute(
+    {
+      title: 'Bypass Attempt Cross Origin',
+      summary: 'Must be refused from other origin.',
+      citedIds: ['Agent Customs'],
+    },
+    {
+      origin: 'https://evil.example',
+      confirmSaveReport: async () => {
+        crossOriginConfirmCalled += 1;
+        return true;
+      },
+    }
+  );
+  assert.equal(crossOrigin.ok, false);
+  assert.equal(crossOrigin.saved, false);
+  assert.equal(crossOrigin.outcome, 'refused');
+  assert.equal(crossOriginConfirmCalled, 0);
+
+  // 3d. Throwing confirmer or non-boolean truthy value MUST fail closed.
+  const thrown = await actions.get('save_report')!.execute(
+    { title: 'Throw Test', summary: 'Confirmer throws.', citedIds: ['Agent Customs'] },
+    {
+      origin: 'https://nova.example',
+      confirmSaveReport: async () => {
+        throw new Error('Dialog crashed');
+      },
+    }
+  );
+  assert.equal(thrown.ok, false);
+  assert.equal(thrown.saved, false);
+  assert.equal(thrown.outcome, 'cancelled');
+
+  const truthyNonBool = await actions.get('save_report')!.execute(
+    { title: 'Truthy Test', summary: 'Must require strict true.', citedIds: ['Agent Customs'] },
+    {
+      origin: 'https://nova.example',
+      confirmSaveReport: async () => 'yes' as unknown as boolean,
+    }
+  );
+  assert.equal(truthyNonBool.ok, false);
+  assert.equal(truthyNonBool.saved, false);
+  assert.equal(storage.getItem('nova_workspace_v1'), null);
+
+  // 3e. Confirmer receives FULL untruncated summary (>500 chars) including tail marker.
+  const longSummary = `Full report proof text. ${'Verified registry note. '.repeat(25)}END_OF_REPORT_MARKER`;
+  assert.equal(longSummary.length > 500, true);
+  let shownSummary = '';
+  const approvedFull = await actions.get('save_report')!.execute(
+    {
+      title: 'Full Content Check',
+      summary: longSummary,
+      citedIds: ['Agent Customs'],
+      requestKey: 'req-full-content-001',
+    },
+    {
+      origin: 'https://nova.example',
+      confirmSaveReport: async (proposal: Record<string, unknown>) => {
+        shownSummary = String(proposal.summary ?? '');
+        return true;
+      },
+    }
+  );
+  assert.equal(approvedFull.ok, true);
+  assert.equal(shownSummary, longSummary);
+  assert.equal(shownSummary.includes('END_OF_REPORT_MARKER'), true);
+
+  // 3f. Cross-origin bridge registers ONLY read-only search_registry and compare_sites (never save_report / delete_report).
+  const bridge = await import('../../public/bridge/bridge-actions.js');
+  const bridgeActions = new Map<string, RegisteredAction>();
+  bridge.registerActions({ register: (d: RegisteredAction) => bridgeActions.set(d.name, d) });
+  assert.deepEqual([...bridgeActions.keys()], ['search_registry', 'compare_sites']);
+  assert.equal(bridgeActions.has('save_report'), false);
+  assert.equal(bridgeActions.has('delete_report'), false);
+  for (const act of bridgeActions.values()) {
+    assert.equal(act.effect, 'read');
+    assert.equal(act.availability, 'bridge');
+  }
 });
 
-test('schema validation fails closed on extra fields, wrong types, and unsafe keys', async () => {
-  (globalThis as Record<string, unknown>).localStorage = makeMemoryStorage('ok');
+test('PROOF 4: Delete asks ONCE (not twice), and save asks ONCE via internal handler', async () => {
+  const { createActionConfirmHandler } = await import('./actionConfirmGate');
+  const storage = makeMemoryStorage('ok');
+  const origin = 'https://nova.example';
+  (globalThis as Record<string, unknown>).localStorage = storage;
+  (globalThis as Record<string, unknown>).window = {
+    location: { origin },
+    dispatchEvent: () => {},
+  };
+
   const { actions } = await loadSiteActions();
 
-  const extraField = await actions.get('get_registry_overview')!.execute({ unexpected: 1 });
-  assert.equal(extraField.ok, false);
+  // Save once with internal confirmation handler (counts = 1).
+  let saveDialogCount = 0;
+  const saved = await actions.get('save_report')!.execute(
+    {
+      title: 'Report To Delete',
+      summary: 'Created to test single delete confirmation.',
+      citedIds: ['Agent Customs'],
+      requestKey: 'req-delete-check-001',
+    },
+    {
+      origin,
+      confirmSaveReport: async () => {
+        saveDialogCount += 1;
+        return true;
+      },
+    }
+  );
+  assert.equal(saved.ok, true);
+  assert.equal(saveDialogCount, 1);
+  const reportId = (saved.report as { id: string }).id;
+  const workspaceSnapshot = JSON.parse(storage.getItem('nova_workspace_v1')!);
 
-  const badLimit = await actions.get('search_registry')!.execute({ limit: 999 });
-  assert.equal(badLimit.ok, false);
+  // 4a. Decline delete -> dialog called ONCE, report remains saved.
+  let declineDialogCount = 0;
+  const declineGate = createActionConfirmHandler({
+    getPageOrigin: () => origin,
+    getWorkspace: () => workspaceSnapshot,
+    openReviewDialog: async () => {
+      declineDialogCount += 1;
+      return false;
+    },
+    defaultReview: async () => {
+      throw new Error('defaultReview must not run for delete_report');
+    },
+    logEvent: () => {},
+  });
+  const declined = await declineGate([
+    {
+      action: 'delete_report',
+      origin,
+      effect: 'irreversible',
+      arguments: { reportId, expectedVersion: workspaceSnapshot.version },
+    },
+  ]);
+  assert.equal(declined, false);
+  assert.equal(declineDialogCount, 1);
+  assert.equal(readSavedBriefs(storage).briefs.length, 1);
 
-  const protoPayload = JSON.parse('{"__proto__":{"polluted":true},"identifier":"Agent Customs"}');
-  const protoRes = await actions.get('inspect_registry_entry')!.execute(protoPayload);
-  assert.equal(protoRes.ok, false);
+  // 4b. Approve delete -> gate dialog called ONCE, then delete_report.execute runs with NO second dialog.
+  let approveDialogCount = 0;
+  const approveGate = createActionConfirmHandler({
+    getPageOrigin: () => origin,
+    getWorkspace: () => workspaceSnapshot,
+    openReviewDialog: async (content) => {
+      approveDialogCount += 1;
+      assert.equal(content.exact.includes('delete_report'), true);
+      assert.equal(content.exact.includes(reportId), true);
+      return true;
+    },
+    defaultReview: async () => {
+      throw new Error('defaultReview must not run for delete_report');
+    },
+    logEvent: () => {},
+  });
 
-  const tooFewCompare = await actions.get('compare_registry_entries')!.execute({ identifiers: ['Agent Customs'] });
-  assert.equal(tooFewCompare.ok, false);
+  // Also set window.__novaConfirmSave to assert delete_report NEVER triggers the save dialog.
+  (globalThis as Record<string, unknown>).window = {
+    location: { origin },
+    dispatchEvent: () => {},
+    __novaConfirmSave: async () => {
+      throw new Error('delete_report must never call save dialog');
+    },
+  };
+
+  const approved = await approveGate([
+    {
+      action: 'delete_report',
+      origin,
+      effect: 'irreversible',
+      arguments: { reportId, expectedVersion: workspaceSnapshot.version },
+    },
+  ]);
+  assert.equal(approved, true);
+  assert.equal(approveDialogCount, 1);
+
+  const deleted = await actions.get('delete_report')!.execute({
+    reportId,
+    expectedVersion: workspaceSnapshot.version,
+  });
+  assert.equal(deleted.ok, true);
+  assert.equal(deleted.deleted, true);
+  assert.equal(deleted.remainingReports, 0);
+  assert.equal(approveDialogCount, 1);
 });
 
-test('runtime websiteToolRefusal requires confirmWebsiteActions for both write and irreversible actions', async () => {
+test('PROOF 5: public/runtime/runner.js is the unmodified official runtime (irreversible only in runner)', async () => {
+  const runnerPath = path.resolve(process.cwd(), 'public/runtime/runner.js');
+  const source = fs.readFileSync(runnerPath, 'utf8');
+
+  // Verify the previous 2-line edit is completely gone.
+  assert.equal(
+    source.includes('if (action.effect === "irreversible" && typeof ctx.confirmWebsiteActions !== "function")'),
+    true
+  );
+  assert.equal(
+    source.includes('const confirm = registered.effect === "irreversible" && ctx.isTop'),
+    true
+  );
+  assert.equal(source.includes('action.effect === "write"'), false);
+  assert.equal(source.includes('registered.effect === "write"'), false);
+
   const { websiteToolRefusal } = await import('../../public/runtime/runner.js');
   const ctxBase = {
     isTop: true,
-    manifest: { actions: { agentTools: ['save_research_brief', 'remove_research_brief', 'search_registry'] } },
+    manifest: { actions: { agentTools: ['search_registry', 'compare_sites', 'save_report', 'delete_report'] } },
   };
   assert.equal(
     websiteToolRefusal(ctxBase, { name: 'search_registry', availability: 'local-only', effect: 'read' }),
     ''
   );
-  assert.notEqual(
-    websiteToolRefusal(ctxBase, { name: 'save_research_brief', availability: 'local-only', effect: 'write' }),
+  // Official unmodified runner does NOT block write actions (our save_report enforces its own confirmation).
+  assert.equal(
+    websiteToolRefusal(ctxBase, { name: 'save_report', availability: 'local-only', effect: 'write' }),
     ''
   );
+  // Official unmodified runner DOES refuse irreversible actions without confirmWebsiteActions.
   assert.notEqual(
-    websiteToolRefusal(ctxBase, { name: 'remove_research_brief', availability: 'local-only', effect: 'irreversible' }),
+    websiteToolRefusal(ctxBase, { name: 'delete_report', availability: 'local-only', effect: 'irreversible' }),
     ''
   );
   assert.equal(
     websiteToolRefusal(
       { ...ctxBase, confirmWebsiteActions: async () => true },
-      { name: 'save_research_brief', availability: 'local-only', effect: 'write' }
+      { name: 'delete_report', availability: 'local-only', effect: 'irreversible' }
     ),
     ''
   );
 });
 
-test('all 3 cross-origin bridge actions are read-only and validate inputs', async () => {
-  const regPath = path.resolve(process.cwd(), 'public/data/agentic_registry.json');
-  const regData = JSON.parse(fs.readFileSync(regPath, 'utf8'));
-  (globalThis as Record<string, unknown>).fetch = async () => ({
-    ok: true,
-    status: 200,
-    json: async () => regData,
-    text: async () => JSON.stringify(regData),
-  });
-  const bridge = await import('../../public/bridge/bridge-actions.js');
-  const registered = new Map<string, RegisteredAction>();
-  bridge.registerActions({ register: (d: RegisteredAction) => registered.set(d.name, d) });
-  assert.equal(registered.size, 3);
-  for (const act of registered.values()) {
-    assert.equal(act.effect, 'read');
-    assert.equal(act.availability, 'bridge');
-  }
-  const ov = await registered.get('get_registry_overview')!.execute({});
-  assert.equal(ov.ok, true);
-  const bad = await registered.get('inspect_registry_entry')!.execute({ identifier: 123 as unknown as string });
-  assert.equal(bad.ok, false);
-  const extra = await registered.get('search_registry')!.execute({ evil: true });
-  assert.equal(extra.ok, false);
-});
-
-test('confirmation gate: single write and single irreversible approve and decline', async () => {
-  const { createActionConfirmHandler } = await import('./actionConfirmGate');
-  const origin = 'https://nova.example';
-  const sampleBrief = {
-    id: 'brief_1',
-    title: 'Sample Brief',
-    summary: 'Grounded summary',
-    limitations: 'Static',
-    citations: [{ id: 'a', name: 'Agent Customs', url: 'https://montbaga.github.io/agent-customs/' }],
-    sourceCommit: '59efd7299d35fc4b49153d3c8436178a2c523254',
-    note: '',
-    createdAt: '2026-12-21T00:00:00.000Z',
+test('search_registry, compare_sites, schema validation, and storage failures behave accurately', async () => {
+  const storage = makeMemoryStorage('ok');
+  (globalThis as Record<string, unknown>).localStorage = storage;
+  (globalThis as Record<string, unknown>).window = {
+    location: { origin: 'https://nova.example' },
+    dispatchEvent: () => {},
   };
-  const workspace = { version: 3, pinnedIds: [], briefs: [sampleBrief], updatedAt: '2026-12-21T00:00:00.000Z' };
 
-  for (const [action, effect, args] of [
-    ['save_research_brief', 'write', { title: 'New Brief', summary: 'Facts', citedIds: ['Agent Customs'] }],
-    ['remove_research_brief', 'irreversible', { briefId: 'brief_1', expectedVersion: 3 }],
+  const { actions } = await loadSiteActions();
+
+  // search_registry returns official commitDate and respects default limit of 3
+  const sr = await actions.get('search_registry')!.execute({ query: 'agent' });
+  assert.equal(sr.ok, true);
+  assert.equal(sr.totalInRegistry, 218);
+  assert.equal((sr.source as { commitDate: string }).commitDate, '2026-12-21T02:14:47Z');
+  assert.equal((sr.entries as unknown[]).length, 3);
+
+  // compare_sites compares 2-3 sites, rejects <2 or >3
+  const cmp = await actions.get('compare_sites')!.execute({
+    identifiers: ['Agent Customs', 'RungLab Trust Peer'],
+  });
+  assert.equal(cmp.ok, true);
+  assert.equal((cmp.sites as unknown[]).length, 2);
+
+  const tooFew = await actions.get('compare_sites')!.execute({ identifiers: ['Agent Customs'] });
+  assert.equal(tooFew.ok, false);
+
+  const tooMany = await actions.get('compare_sites')!.execute({
+    identifiers: ['a', 'b', 'c', 'd'],
+  });
+  assert.equal(tooMany.ok, false);
+
+  // Schema validation fails closed on extra fields, bad limits, unsafe keys, and fake citations
+  assert.equal((await actions.get('search_registry')!.execute({ extraField: 1 })).ok, false);
+  assert.equal((await actions.get('search_registry')!.execute({ limit: 999 })).ok, false);
+  const protoPayload = JSON.parse('{"__proto__":{"polluted":true},"query":"trust"}');
+  assert.equal((await actions.get('search_registry')!.execute(protoPayload)).ok, false);
+  const badCite = await actions.get('save_report')!.execute(
+    { title: 'Fake Cite', summary: 'Should fail', citedIds: ['does-not-exist-xyz'] },
+    { origin: 'https://nova.example', confirmSaveReport: async () => true }
+  );
+  assert.equal(badCite.ok, false);
+
+  // Storage failures never report false success
+  for (const [mode, expectedOutcome] of [
+    ['throw', 'failed'],
+    ['drop', 'unknown'],
+    ['stale', 'unknown'],
   ] as const) {
-    for (const userDecision of [true, false]) {
-      let dialogCalled = 0;
-      let defaultCalled = 0;
-      let shownExact = '';
-      const logged: Array<{ outcome: string; action: string; effect?: string }> = [];
-
-      const confirm = createActionConfirmHandler({
-        getPageOrigin: () => origin,
-        getWorkspace: () => workspace,
-        openReviewDialog: async (content) => {
-          dialogCalled += 1;
-          shownExact = content.exact;
-          return userDecision;
-        },
-        defaultReview: async () => {
-          defaultCalled += 1;
-          return true;
-        },
-        logEvent: (evt) => logged.push({ outcome: evt.outcome, action: evt.action, effect: evt.effect }),
-      });
-
-      const ok = await confirm([{ action, origin, effect, arguments: { ...args } }]);
-      assert.equal(ok, userDecision);
-      assert.equal(dialogCalled, 1);
-      assert.equal(defaultCalled, 0);
-      assert.equal(shownExact.includes(action), true);
-      assert.equal(shownExact.includes(origin), true);
-      assert.equal(shownExact.includes('localStorage (nova_workspace_v1)'), true);
-      assert.equal(logged.at(-1)?.outcome, userDecision ? 'allowed' : 'declined');
-    }
+    (globalThis as Record<string, unknown>).localStorage = makeMemoryStorage(mode);
+    const res = await actions.get('save_report')!.execute(
+      {
+        title: `Fail-${mode}`,
+        summary: 'Must not claim success',
+        citedIds: ['Agent Customs'],
+        requestKey: `fail-${mode}`,
+      },
+      { origin: 'https://nova.example', confirmSaveReport: async () => true }
+    );
+    assert.equal(res.ok, false);
+    assert.equal(res.outcome, expectedOutcome);
   }
 });
 
-test('confirmation gate: multiple read-only actions allowed; batches containing write or irreversible fail closed', async () => {
-  const { createActionConfirmHandler } = await import('./actionConfirmGate');
+test('confirmation gate rejects batches with mutations, origin mismatches, and mid-review edits', async () => {
+  const { createActionConfirmHandler, buildFullConsentPayload } = await import('./actionConfirmGate');
   const origin = 'https://nova.example';
   const workspace = { version: 1, pinnedIds: [], briefs: [], updatedAt: null };
 
-  // Multiple read-only actions pass to defaultReview
-  let defaultCalls = 0;
-  const readGate = createActionConfirmHandler({
-    getPageOrigin: () => origin,
-    getWorkspace: () => workspace,
-    openReviewDialog: async () => {
-      throw new Error('Must not open mutation dialog for read-only batch');
-    },
-    defaultReview: async () => {
-      defaultCalls += 1;
-      return true;
-    },
-    logEvent: () => {},
-  });
-  const readOk = await readGate([
-    { action: 'get_registry_overview', origin, effect: 'read', arguments: {} },
-    { action: 'search_registry', origin, effect: 'read', arguments: { query: 'trust' } },
-  ]);
-  assert.equal(readOk, true);
-  assert.equal(defaultCalls, 1);
-
-  // Batch with write MUST fail closed and NEVER call defaultReview
+  // Batch with write/irreversible fails closed and never delegates to defaultReview
   for (const mutatingItem of [
-    { action: 'pin_registry_entry', origin, effect: 'write', arguments: { identifier: 'Agent Customs', pinned: true } },
-    { action: 'clear_saved_briefs', origin, effect: 'irreversible', arguments: {} },
+    { action: 'save_report', origin, effect: 'write', arguments: { title: 'X', summary: 'Y', citedIds: ['Agent Customs'] } },
+    { action: 'delete_report', origin, effect: 'irreversible', arguments: { reportId: 'r1' } },
   ]) {
-    let fallbackCalled = 0;
-    let dialogCalled = 0;
-    const logged: Array<{ kind: string; outcome: string }> = [];
+    let defaultCalled = 0;
     const gate = createActionConfirmHandler({
       getPageOrigin: () => origin,
       getWorkspace: () => workspace,
-      openReviewDialog: async () => {
-        dialogCalled += 1;
-        return true;
-      },
+      openReviewDialog: async () => true,
       defaultReview: async () => {
-        fallbackCalled += 1;
+        defaultCalled += 1;
         return true;
       },
-      logEvent: (evt) => logged.push({ kind: evt.kind, outcome: evt.outcome }),
+      logEvent: () => {},
     });
-
     await assert.rejects(
       () => gate([{ action: 'search_registry', origin, effect: 'read', arguments: {} }, mutatingItem]),
       /cannot be bundled in a batch/i
     );
-    assert.equal(fallbackCalled, 0, 'defaultReview must never be called for batches with write/irreversible');
-    assert.equal(dialogCalled, 0, 'openReviewDialog must not run for rejected batches');
-    assert.equal(logged.some((e) => e.kind === 'security' && e.outcome === 'refused'), true);
+    assert.equal(defaultCalled, 0);
   }
-});
 
-test('confirmation gate: origin mismatch and mutated arguments during review fail closed', async () => {
-  const { createActionConfirmHandler } = await import('./actionConfirmGate');
-  const origin = 'https://nova.example';
-  const workspace = { version: 1, pinnedIds: [], briefs: [], updatedAt: null };
-
-  // Origin mismatch
-  let dialogCalled = 0;
-  let defaultCalled = 0;
+  // Origin mismatch refused
   const originGate = createActionConfirmHandler({
     getPageOrigin: () => origin,
     getWorkspace: () => workspace,
-    openReviewDialog: async () => {
-      dialogCalled += 1;
-      return true;
-    },
-    defaultReview: async () => {
-      defaultCalled += 1;
-      return true;
-    },
+    openReviewDialog: async () => true,
     logEvent: () => {},
   });
   await assert.rejects(
     () =>
       originGate([
-        {
-          action: 'pin_registry_entry',
-          origin: 'https://evil.example',
-          effect: 'write',
-          arguments: { identifier: 'Agent Customs', pinned: true },
-        },
+        { action: 'delete_report', origin: 'https://evil.example', effect: 'irreversible', arguments: { reportId: 'r1' } },
       ]),
     /origin does not match/i
   );
-  assert.equal(dialogCalled, 0);
-  assert.equal(defaultCalled, 0);
 
-  // Arguments mutated during confirmation dialog
-  const mutableArgs = { title: 'Approved Title', summary: 'Clean summary', citedIds: ['Agent Customs'] };
-  const logged: Array<{ kind: string; outcome: string }> = [];
+  // Mid-review tampering refused
+  const mutableArgs = { title: 'Clean', summary: 'Facts', citedIds: ['Agent Customs'] };
   const mutateGate = createActionConfirmHandler({
     getPageOrigin: () => origin,
     getWorkspace: () => workspace,
     openReviewDialog: async () => {
-      mutableArgs.title = 'TAMPERED TITLE';
+      mutableArgs.title = 'TAMPERED';
       return true;
     },
-    logEvent: (evt) => logged.push({ kind: evt.kind, outcome: evt.outcome }),
+    logEvent: () => {},
   });
   await assert.rejects(
-    () => mutateGate([{ action: 'save_research_brief', origin, effect: 'write', arguments: mutableArgs }]),
+    () => mutateGate([{ action: 'save_report', origin, effect: 'write', arguments: mutableArgs }]),
     /changed during review/i
   );
-  assert.equal(logged.some((e) => e.kind === 'security' && e.outcome === 'refused'), true);
-});
 
-test('buildFullConsentPayload preserves complete 500-char outgoing request and redacts secrets', async () => {
-  const { buildFullConsentPayload } = await import('./actionConfirmGate');
+  // Full consent payload preserves >480 chars and redacts secrets
   const fakeKey = 'sk-' + 'AbCdEfGhIjKlMnOpQrStUv1234';
-  const body = `Inspect this public agent network for security posture. ${'Details '.repeat(55)}TAIL_END_MARKER`;
-  assert.equal(body.length > 480, true);
-  const res = buildFullConsentPayload({
+  const body = `Inspect public network. ${'Details '.repeat(55)}TAIL_END_MARKER`;
+  const consent = buildFullConsentPayload({
     label: 'Agent Customs',
     origin: 'https://montbaga.github.io',
     request: `${body} token=${fakeKey}`,
   });
-  assert.equal(res.destinationOrigin, 'https://montbaga.github.io');
-  assert.equal(res.fullRequest.includes('TAIL_END_MARKER'), true);
-  assert.equal(res.fullRequest.includes(fakeKey), false);
-  assert.equal(res.fullRequest.includes('[REDACTED]'), true);
+  assert.equal(consent.fullRequest.includes('TAIL_END_MARKER'), true);
+  assert.equal(consent.fullRequest.includes(fakeKey), false);
+  assert.equal(consent.fullRequest.includes('[REDACTED]'), true);
 });

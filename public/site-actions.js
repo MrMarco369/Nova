@@ -1,13 +1,14 @@
 /**
- * Project Nova local website actions module for the official Open Agentic Web browser runtime.
+ * Project Nova (Phase 1) website actions module for the UNMODIFIED official Open Agentic Web browser runtime.
  *
- * Wraps the deterministic public registry dataset (public/data/agentic_registry.json)
- * and origin-scoped workspace brief storage (localStorage key: nova_workspace_v1).
- *
- * Effect classifications:
- * - read:         No state change.
- * - write:        Reversible workspace mutation (brief creation, note edit, pin toggle). Requires explicit confirmation.
- * - irreversible: Destructive removal requiring explicit runtime confirmation + read-only precheck.
+ * Exposes exactly 4 focused actions:
+ * - search_registry (read):         Searches the official 218-site registry snapshot (with source commit & date).
+ * - compare_sites   (read):         Compares 2 to 3 registry sites side by side without inventing data.
+ * - save_report     (write):        ALWAYS requires explicit user approval inside this action showing the FULL report content.
+ *                                   Fails closed when no confirmation handler is available, when denied, or from cross-origin callers.
+ *                                   Deduplicates approved saves so each approved request saves EXACTLY ONCE.
+ * - delete_report   (irreversible): Permanent removal gated ONCE by the official runtime's confirmWebsiteActions dialog
+ *                                   (never asks twice). Version-guarded with localStorage read-back verification.
  */
 
 const REGISTRY_URL = new URL("./data/agentic_registry.json", import.meta.url).href;
@@ -16,6 +17,7 @@ const EVENT_NAME = "nova:workspace-updated";
 const UNSAFE_KEYS = new Set(["__proto__", "prototype", "constructor"]);
 
 let cachedRegistry = null;
+const processedSaveKeys = new Map();
 
 function createEmptyWorkspace() {
   return {
@@ -96,12 +98,6 @@ export function validateActionArgs(schema, args, path = "arguments") {
       if (Number.isFinite(rule.maximum) && val > rule.maximum) return `${fieldPath} must be <= ${rule.maximum}.`;
       return null;
     }
-    if (rule.type === "number") {
-      if (typeof val !== "number" || !Number.isFinite(val)) return `${fieldPath} must be a finite number.`;
-      if (Number.isFinite(rule.minimum) && val < rule.minimum) return `${fieldPath} must be >= ${rule.minimum}.`;
-      if (Number.isFinite(rule.maximum) && val > rule.maximum) return `${fieldPath} must be <= ${rule.maximum}.`;
-      return null;
-    }
     if (rule.type === "boolean") {
       if (typeof val !== "boolean") return `${fieldPath} must be a boolean.`;
       return null;
@@ -133,7 +129,7 @@ function loadWorkspace() {
 }
 
 /**
- * Persists the updated workspace to localStorage and verifies the written version via read-back.
+ * Persists workspace updates to localStorage and verifies the written version via read-back.
  * Never reports success when storage is unavailable, throws, or fails read-back verification.
  */
 function saveWorkspace(next) {
@@ -147,32 +143,30 @@ function saveWorkspace(next) {
     return {
       ok: false,
       outcome: "failed",
-      reason: "Browser localStorage is unavailable; changes were not saved.",
+      reason: "Browser storage is unavailable; nothing was saved.",
       workspace: null,
     };
   }
 
-  const serialized = JSON.stringify(updated);
   try {
-    localStorage.setItem(STORAGE_KEY, serialized);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Storage write failed.";
     return {
       ok: false,
       outcome: "failed",
-      reason: `Failed to persist workspace to localStorage: ${msg}. Changes were not saved.`,
+      reason: `Could not save to browser storage: ${msg}`,
       workspace: null,
     };
   }
 
-  // Verify the write actually persisted with the expected version counter.
   try {
     const verifyRaw = localStorage.getItem(STORAGE_KEY);
     if (typeof verifyRaw !== "string") {
       return {
         ok: false,
         outcome: "unknown",
-        reason: "Storage write could not be confirmed after writing (read-back returned empty). Check saved briefs before retrying.",
+        reason: "Could not verify the save after writing. Check your saved reports before trying again.",
         workspace: null,
       };
     }
@@ -181,16 +175,16 @@ function saveWorkspace(next) {
       return {
         ok: false,
         outcome: "unknown",
-        reason: "Storage read-back version did not match the write attempt. Check saved briefs before retrying.",
+        reason: "Saved data version did not match after writing. Check your saved reports before trying again.",
         workspace: null,
       };
     }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Read-back verification error.";
+    const msg = err instanceof Error ? err.message : "Read-back check failed.";
     return {
       ok: false,
       outcome: "unknown",
-      reason: `Storage outcome is unknown after write (${msg}). Check saved briefs before retrying.`,
+      reason: `Save status could not be confirmed (${msg}). Check your saved reports before trying again.`,
       workspace: null,
     };
   }
@@ -209,23 +203,10 @@ async function getRegistry() {
   }
   const data = await response.json();
   if (!data || !Array.isArray(data.entries)) {
-    throw new Error("Registry dataset schema is invalid.");
+    throw new Error("Registry dataset format is invalid.");
   }
   cachedRegistry = data;
   return data;
-}
-
-function findEntry(entries, identifier) {
-  if (typeof identifier !== "string" || !identifier.trim()) return null;
-  const needle = identifier.trim().toLowerCase();
-  return (
-    entries.find((e) => e.id.toLowerCase() === needle) ||
-    entries.find((e) => e.url.toLowerCase() === needle || e.url.toLowerCase().replace(/\/$/, "") === needle.replace(/\/$/, "")) ||
-    entries.find((e) => e.name.toLowerCase() === needle) ||
-    entries.find((e) => e.networkUrl && e.networkUrl.toLowerCase() === needle) ||
-    entries.find((e) => e.name.toLowerCase().includes(needle)) ||
-    null
-  );
 }
 
 function makeSourceMeta(registry) {
@@ -233,12 +214,118 @@ function makeSourceMeta(registry) {
     repository: registry.source.repository,
     file: registry.source.file,
     commit: registry.source.commit,
+    commitDate: registry.source.commitDate || "2026-12-21T02:14:47Z",
     profile: registry.source.profile,
   };
 }
 
-function makeBriefId() {
+function findEntry(entries, identifier) {
+  if (typeof identifier !== "string" || !identifier.trim()) return null;
+  const needle = identifier.trim().toLowerCase();
+  return (
+    entries.find((e) => e.id.toLowerCase() === needle) ||
+    entries.find(
+      (e) =>
+        e.url.toLowerCase() === needle ||
+        e.url.toLowerCase().replace(/\/$/, "") === needle.replace(/\/$/, "")
+    ) ||
+    entries.find((e) => e.name.toLowerCase() === needle) ||
+    entries.find((e) => e.networkUrl && e.networkUrl.toLowerCase() === needle) ||
+    entries.find((e) => e.name.toLowerCase().includes(needle)) ||
+    null
+  );
+}
+
+function makeReportId() {
   return `brief_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+/**
+ * Computes a deterministic deduplication key for a save proposal so approving
+ * the exact same proposal saves strictly once.
+ */
+function buildSaveDedupeKey(report) {
+  return JSON.stringify({
+    title: report.title,
+    summary: report.summary,
+    limitations: report.limitations,
+    citations: report.citations.map((c) => c.id).sort(),
+    requestKey: report.requestKey || "",
+  });
+}
+
+/**
+ * Built-in browser full-content save approval dialog (fallback if the host page
+ * has not installed window.__novaConfirmSave). Shows every single field in full.
+ */
+function openDefaultSaveDialog(proposal) {
+  if (typeof document === "undefined" || typeof document.createElement !== "function") {
+    return null;
+  }
+  return new Promise((resolve) => {
+    const dialog = document.createElement("dialog");
+    dialog.className = "assistant-review";
+    dialog.setAttribute("aria-labelledby", "nova-save-title");
+
+    const h2 = document.createElement("h2");
+    h2.id = "nova-save-title";
+    h2.textContent = "Approve saving this report?";
+    h2.tabIndex = -1;
+
+    const intro = document.createElement("p");
+    intro.textContent =
+      "Review the full report below. Nothing is saved to your browser until you click Approve and save.";
+
+    const pre = document.createElement("pre");
+    pre.textContent = JSON.stringify(proposal, null, 2);
+    pre.style.maxHeight = "300px";
+    pre.style.overflow = "auto";
+    pre.style.whiteSpace = "pre-wrap";
+    pre.style.wordBreak = "break-word";
+
+    const actions = document.createElement("div");
+    actions.className = "assistant-review-actions";
+
+    const denyBtn = document.createElement("button");
+    denyBtn.type = "button";
+    denyBtn.className = "assistant-review-decline";
+    denyBtn.textContent = "Don't save";
+    denyBtn.addEventListener("click", () => dialog.close("deny"));
+
+    const approveBtn = document.createElement("button");
+    approveBtn.type = "button";
+    approveBtn.className = "assistant-review-confirm";
+    approveBtn.textContent = "Approve and save";
+    approveBtn.addEventListener("click", () => dialog.close("approve"));
+
+    actions.append(denyBtn, approveBtn);
+    dialog.append(h2, intro, pre, actions);
+    dialog.addEventListener("close", () => {
+      const ok = dialog.returnValue === "approve";
+      dialog.remove();
+      resolve(ok);
+    });
+    document.body.append(dialog);
+    if (typeof dialog.showModal === "function") {
+      dialog.showModal();
+    } else {
+      resolve(false);
+    }
+    h2.focus();
+  });
+}
+
+function resolveSaveConfirmer(ctx) {
+  if (ctx && typeof ctx.confirmSaveReport === "function") {
+    return ctx.confirmSaveReport;
+  }
+  if (typeof window !== "undefined" && typeof window.__novaConfirmSave === "function") {
+    return window.__novaConfirmSave;
+  }
+  if (typeof document !== "undefined" && typeof document.createElement === "function") {
+    return openDefaultSaveDialog;
+  }
+  return null;
 }
 
 function registerValidated(actions, def) {
@@ -248,164 +335,86 @@ function registerValidated(actions, def) {
     execute: async (rawArgs = {}, ctx) => {
       const checked = validateActionArgs(def.inputSchema, rawArgs);
       if (!checked.ok) {
-        return { ok: false, outcome: "failed", reason: checked.reason };
+        return { ok: false, reason: checked.reason };
       }
       return originalExecute(checked.value, ctx);
     },
   });
 }
 
-export const NovaSiteStore = {
-  STORAGE_KEY,
-  EVENT_NAME,
-  loadWorkspace,
-  saveWorkspace,
-  getRegistry,
-  validateActionArgs,
-};
+export function clearSaveDedupeCacheForTests() {
+  processedSaveKeys.clear();
+}
 
 export function registerActions(actions) {
-  registerValidated(actions, {
-    name: "get_registry_overview",
-    description:
-      "Read summary statistics, source commit metadata, and category breakdown for the official 218-site Open Agentic Web public registry. Changes nothing.",
-    effect: "read",
-    availability: "local-only",
-    inputSchema: {
-      type: "object",
-      properties: {},
-      additionalProperties: false,
-    },
-    execute: async () => {
-      try {
-        const registry = await getRegistry();
-        return {
-          ok: true,
-          source: makeSourceMeta(registry),
-          stats: registry.stats,
-          note: "Hints are derived deterministically from published directory descriptions and do not prove live uptime or Stage 1 conformance.",
-        };
-      } catch (err) {
-        return { ok: false, reason: err instanceof Error ? err.message : "Unable to load registry dataset." };
-      }
-    },
-  });
-
+  /* 1. search_registry (read) */
   registerValidated(actions, {
     name: "search_registry",
     description:
-      "Search and filter the official Open Agentic Web registry dataset by text query, category, peer-callable hint, or local/no-key hint. Changes nothing.",
+      "Search the official 218-site Open Agentic Web registry by job keywords, category, no-key hint, or peer-callable hint. Returns matching sites with source commit and date. Changes nothing.",
     effect: "read",
     availability: "local-only",
     inputSchema: {
       type: "object",
       properties: {
-        query: { type: "string", description: "Keywords matching name, description, author, or URL." },
-        category: { type: "string", description: "Exact category name such as 'Trust & Security' or 'Discovery & Search'." },
-        callableByPeersOnly: { type: "boolean", description: "If true, return only entries whose descriptions indicate peer-callable bridges." },
-        noKeyOrLocalOnly: { type: "boolean", description: "If true, return only entries mentioning browser-local or no-key operation." },
-        limit: { type: "integer", minimum: 1, maximum: 25, description: "Maximum number of results to return (default 10)." },
+        query: { type: "string", maxLength: 200 },
+        category: { type: "string", maxLength: 100 },
+        noKeyOnly: { type: "boolean" },
+        peerCallableOnly: { type: "boolean" },
+        limit: { type: "integer", minimum: 1, maximum: 20 },
       },
       additionalProperties: false,
     },
     execute: async (args) => {
-      try {
-        const registry = await getRegistry();
-        const query = typeof args.query === "string" ? args.query.trim().toLowerCase() : "";
-        const category = typeof args.category === "string" ? args.category.trim().toLowerCase() : "";
-        const limit = Math.min(Math.max(Number.isInteger(args.limit) ? args.limit : 10, 1), 25);
+      const registry = await getRegistry();
+      const query = typeof args.query === "string" ? args.query.trim().toLowerCase() : "";
+      const category = typeof args.category === "string" ? args.category.trim().toLowerCase() : "";
+      const limit = Number.isInteger(args.limit) ? Math.min(Math.max(args.limit, 1), 20) : 3;
 
-        let matches = registry.entries;
-        if (query) {
-          matches = matches.filter(
-            (e) =>
-              e.name.toLowerCase().includes(query) ||
-              e.description.toLowerCase().includes(query) ||
-              e.author.toLowerCase().includes(query) ||
-              e.url.toLowerCase().includes(query)
-          );
-        }
-        if (category && category !== "all") {
-          matches = matches.filter((e) => e.category.toLowerCase() === category);
-        }
-        if (args.callableByPeersOnly === true) {
-          matches = matches.filter((e) => e.callableByPeersHint);
-        }
-        if (args.noKeyOrLocalOnly === true) {
-          matches = matches.filter((e) => e.noKeyOrLocalHint);
-        }
-
-        return {
-          ok: true,
-          source: makeSourceMeta(registry),
-          totalMatched: matches.length,
-          returned: Math.min(matches.length, limit),
-          entries: matches.slice(0, limit).map((e) => ({
-            id: e.id,
-            name: e.name,
-            origin: e.origin,
-            url: e.url,
-            networkUrl: e.networkUrl,
-            category: e.category,
-            author: e.author,
-            callableByPeersHint: e.callableByPeersHint,
-            noKeyOrLocalHint: e.noKeyOrLocalHint,
-            description: e.description.slice(0, 220),
-          })),
-        };
-      } catch (err) {
-        return { ok: false, reason: err instanceof Error ? err.message : "Failed to search registry." };
+      let matches = registry.entries;
+      if (category && category !== "all") {
+        matches = matches.filter((e) => e.category.toLowerCase() === category);
       }
+      if (args.noKeyOnly === true) {
+        matches = matches.filter((e) => e.noKeyOrLocalHint === true);
+      }
+      if (args.peerCallableOnly === true) {
+        matches = matches.filter((e) => e.callableByPeersHint === true);
+      }
+      if (query) {
+        const words = query.split(/\s+/).filter(Boolean);
+        matches = matches.filter((e) => {
+          const hay = `${e.name} ${e.description} ${e.category} ${e.author} ${e.url}`.toLowerCase();
+          return words.every((w) => hay.includes(w));
+        });
+      }
+
+      return {
+        ok: true,
+        source: makeSourceMeta(registry),
+        totalInRegistry: registry.stats.totalSites,
+        totalMatched: matches.length,
+        entries: matches.slice(0, limit).map((e) => ({
+          id: e.id,
+          name: e.name,
+          url: e.url,
+          origin: e.origin,
+          author: e.author,
+          category: e.category,
+          description: e.description,
+          callableByPeersHint: e.callableByPeersHint,
+          noKeyOrLocalHint: e.noKeyOrLocalHint,
+          networkUrl: e.networkUrl,
+        })),
+      };
     },
   });
 
+  /* 2. compare_sites (read) */
   registerValidated(actions, {
-    name: "inspect_registry_entry",
+    name: "compare_sites",
     description:
-      "Read full grounded metadata for one site from the official Open Agentic Web registry by exact id, name, URL, or network URL. Changes nothing.",
-    effect: "read",
-    availability: "local-only",
-    inputSchema: {
-      type: "object",
-      properties: {
-        identifier: { type: "string", description: "Registry entry id, site name, site URL, or network JSON URL." },
-      },
-      required: ["identifier"],
-      additionalProperties: false,
-    },
-    execute: async (args) => {
-      if (!args.identifier.trim()) {
-        return { ok: false, reason: "identifier must be a non-empty string." };
-      }
-      try {
-        const registry = await getRegistry();
-        const found = findEntry(registry.entries, args.identifier);
-        if (!found) {
-          return {
-            ok: false,
-            reason: `No registry entry matched "${args.identifier.trim()}".`,
-            source: makeSourceMeta(registry),
-          };
-        }
-        const ws = loadWorkspace();
-        return {
-          ok: true,
-          source: makeSourceMeta(registry),
-          entry: found,
-          isPinned: ws.pinnedIds.includes(found.id),
-          verificationCaveat:
-            "Directory listing metadata is publisher-submitted. Live CORS, uptime, and Stage 1 conformance must be checked independently.",
-        };
-      } catch (err) {
-        return { ok: false, reason: err instanceof Error ? err.message : "Failed to inspect entry." };
-      }
-    },
-  });
-
-  registerValidated(actions, {
-    name: "compare_registry_entries",
-    description:
-      "Compare 2 to 4 registry entries side-by-side using deterministic fields from the official dataset. Never invents prices or scores. Changes nothing.",
+      "Compare 2 to 3 sites from the official Open Agentic Web registry side by side using only published metadata (no invented prices, ratings, or uptime). Changes nothing.",
     effect: "read",
     availability: "local-only",
     inputSchema: {
@@ -413,357 +422,309 @@ export function registerActions(actions) {
       properties: {
         identifiers: {
           type: "array",
-          items: { type: "string" },
           minItems: 2,
-          maxItems: 4,
-          description: "List of 2 to 4 site ids, names, or URLs to compare.",
+          maxItems: 3,
+          items: { type: "string", minLength: 1, maxLength: 300 },
         },
       },
       required: ["identifiers"],
       additionalProperties: false,
     },
     execute: async (args) => {
-      try {
-        const registry = await getRegistry();
-        const resolved = [];
-        const missing = [];
-        for (const id of args.identifiers) {
-          const entry = findEntry(registry.entries, id);
-          if (entry) resolved.push(entry);
-          else missing.push(id);
-        }
-        if (resolved.length < 2) {
-          return { ok: false, reason: "Fewer than 2 entries matched in the registry.", missing };
-        }
-        return {
-          ok: true,
-          source: makeSourceMeta(registry),
-          missing,
-          comparison: resolved.map((e) => ({
-            id: e.id,
-            name: e.name,
-            origin: e.origin,
-            category: e.category,
-            author: e.author,
-            hasNetworkLink: Boolean(e.networkUrl),
-            callableByPeersHint: e.callableByPeersHint,
-            noKeyOrLocalHint: e.noKeyOrLocalHint,
-            descriptionLengthChars: e.description.length,
-            description: e.description,
-          })),
-          limitations:
-            "Comparison covers public registry fields only. Pricing, SLA, throughput, and live conformance are not present in this dataset.",
-        };
-      } catch (err) {
-        return { ok: false, reason: err instanceof Error ? err.message : "Failed to compare entries." };
-      }
-    },
-  });
+      const registry = await getRegistry();
+      const matched = [];
+      const missing = [];
+      const seenIds = new Set();
 
-  registerValidated(actions, {
-    name: "get_workspace_briefs",
-    description:
-      "Read the visitor's locally saved research briefs, pinned registry entry ids, and current workspace version counter. Changes nothing.",
-    effect: "read",
-    availability: "local-only",
-    inputSchema: {
-      type: "object",
-      properties: {},
-      additionalProperties: false,
-    },
-    execute: async () => {
-      const ws = loadWorkspace();
+      for (const rawId of args.identifiers) {
+        const found = findEntry(registry.entries, rawId);
+        if (!found) {
+          missing.push(rawId);
+        } else if (!seenIds.has(found.id)) {
+          seenIds.add(found.id);
+          matched.push({
+            id: found.id,
+            name: found.name,
+            url: found.url,
+            origin: found.origin,
+            author: found.author,
+            category: found.category,
+            description: found.description,
+            callableByPeersHint: found.callableByPeersHint,
+            noKeyOrLocalHint: found.noKeyOrLocalHint,
+            networkUrl: found.networkUrl,
+          });
+        }
+      }
+
+      if (matched.length < 2) {
+        return {
+          ok: false,
+          reason: `Need at least 2 matching registry sites to compare. Unmatched: ${missing.join(", ") || "none"}.`,
+        };
+      }
+
       return {
         ok: true,
-        storageScope: "browser-localStorage",
-        version: ws.version,
-        updatedAt: ws.updatedAt,
-        pinnedIds: ws.pinnedIds,
-        briefCount: ws.briefs.length,
-        briefs: ws.briefs,
+        source: makeSourceMeta(registry),
+        sites: matched,
+        missing,
+        limitations:
+          "Descriptions come from the static official catalog snapshot (2026-12-21). Live uptime, pricing, and conformance are not listed here.",
       };
     },
   });
 
+  /* 3. save_report (write — INTERNAL mandatory full-content approval; unmodified runner.js safe) */
   registerValidated(actions, {
-    name: "save_research_brief",
+    name: "save_report",
     description:
-      "Save a structured, evidence-backed research brief locally in the browser workspace. Verifies every cited registry id exists before saving. Reversible write requiring explicit confirmation.",
+      "Save a short cited report into browser storage. Always displays the FULL report content to the visitor and saves only after explicit approval. Rejects unverified citation IDs.",
     effect: "write",
     availability: "local-only",
     inputSchema: {
       type: "object",
       properties: {
-        title: { type: "string", description: "Concise brief title." },
-        summary: { type: "string", description: "Evidence-backed summary grounded in tool outputs." },
+        title: { type: "string", minLength: 1, maxLength: 160 },
+        summary: { type: "string", minLength: 1, maxLength: 4000 },
+        limitations: { type: "string", maxLength: 1500 },
+        nextStep: { type: "string", maxLength: 800 },
+        note: { type: "string", maxLength: 1000 },
         citedIds: {
           type: "array",
-          items: { type: "string" },
           minItems: 1,
-          description: "Exact registry entry ids or names referenced as evidence.",
+          maxItems: 6,
+          items: { type: "string", minLength: 1, maxLength: 300 },
         },
-        limitations: { type: "string", description: "Missing information or verification caveats." },
+        requestKey: { type: "string", maxLength: 120 },
       },
       required: ["title", "summary", "citedIds"],
       additionalProperties: false,
     },
-    execute: async (args) => {
+    execute: async (args, ctx) => {
+      // Fail closed on cross-origin invocation attempts.
+      if (ctx && typeof ctx.origin === "string" && typeof window !== "undefined" && ctx.origin !== window.location.origin) {
+        return {
+          ok: false,
+          saved: false,
+          outcome: "refused",
+          reason: "Blocked save request from a different origin.",
+        };
+      }
+      if (ctx && ctx.fromBridge === true) {
+        return {
+          ok: false,
+          saved: false,
+          outcome: "refused",
+          reason: "Saving reports is not allowed through the cross-origin bridge.",
+        };
+      }
+
       const title = args.title.trim();
       const summary = args.summary.trim();
       if (!title || !summary) {
-        return { ok: false, outcome: "failed", reason: "title and summary must be non-empty strings." };
+        return { ok: false, saved: false, reason: "Report title and summary cannot be empty." };
       }
-      try {
-        const registry = await getRegistry();
-        const verifiedCitations = [];
-        const invalidCitations = [];
-        for (const rawId of args.citedIds) {
-          const found = findEntry(registry.entries, rawId);
-          if (found) {
-            if (!verifiedCitations.some((c) => c.id === found.id)) {
-              verifiedCitations.push({ id: found.id, name: found.name, url: found.url });
-            }
-          } else {
-            invalidCitations.push(rawId);
-          }
-        }
-        if (invalidCitations.length > 0) {
-          return {
-            ok: false,
-            outcome: "failed",
-            reason: `Rejected unsupported citation(s): ${invalidCitations.join(", ")}. Cite only verified registry entries.`,
-          };
-        }
 
-        const ws = loadWorkspace();
-        const brief = {
-          id: makeBriefId(),
-          title: title.slice(0, 120),
-          summary: summary.slice(0, 1500),
-          limitations: typeof args.limitations === "string"
-            ? args.limitations.trim().slice(0, 500)
-            : "Derived from static public registry metadata; live runtime checks not implied.",
-          citations: verifiedCitations,
-          sourceCommit: registry.source.commit,
-          note: "",
-          createdAt: new Date().toISOString(),
-        };
-        const saved = saveWorkspace({ ...ws, briefs: [brief, ...ws.briefs] });
-        if (!saved.ok) {
-          return { ok: false, outcome: saved.outcome, reason: saved.reason };
-        }
-        return {
-          ok: true,
-          receipt: { action: "save_research_brief", briefId: brief.id, workspaceVersion: saved.workspace.version },
-          brief,
-        };
-      } catch (err) {
-        return { ok: false, outcome: "failed", reason: err instanceof Error ? err.message : "Failed to save research brief." };
-      }
-    },
-  });
+      const registry = await getRegistry();
+      const citations = [];
+      const invalidIds = [];
+      const seen = new Set();
 
-  registerValidated(actions, {
-    name: "update_brief_note",
-    description: "Add or update an analyst note on an existing saved research brief in local browser storage. Reversible write requiring explicit confirmation.",
-    effect: "write",
-    availability: "local-only",
-    inputSchema: {
-      type: "object",
-      properties: {
-        briefId: { type: "string", description: "Id of the saved research brief." },
-        note: { type: "string", description: "Plain text analyst note." },
-      },
-      required: ["briefId", "note"],
-      additionalProperties: false,
-    },
-    execute: async (args) => {
-      const ws = loadWorkspace();
-      const idx = ws.briefs.findIndex((b) => b.id === args.briefId);
-      if (idx === -1) {
-        return { ok: false, outcome: "failed", reason: `Brief "${args.briefId}" was not found.` };
-      }
-      const briefs = [...ws.briefs];
-      briefs[idx] = { ...briefs[idx], note: args.note.trim().slice(0, 800) };
-      const saved = saveWorkspace({ ...ws, briefs });
-      if (!saved.ok) {
-        return { ok: false, outcome: saved.outcome, reason: saved.reason };
-      }
-      return {
-        ok: true,
-        receipt: { action: "update_brief_note", briefId: args.briefId, workspaceVersion: saved.workspace.version },
-        brief: briefs[idx],
-      };
-    },
-  });
-
-  registerValidated(actions, {
-    name: "pin_registry_entry",
-    description: "Pin or unpin a verified registry site in the local workspace shortlist. Reversible write requiring explicit confirmation.",
-    effect: "write",
-    availability: "local-only",
-    inputSchema: {
-      type: "object",
-      properties: {
-        identifier: { type: "string", description: "Registry entry id, name, or URL." },
-        pinned: { type: "boolean", description: "true to pin, false to unpin." },
-      },
-      required: ["identifier", "pinned"],
-      additionalProperties: false,
-    },
-    execute: async (args) => {
-      try {
-        const registry = await getRegistry();
-        const found = findEntry(registry.entries, args.identifier);
+      for (const rawId of args.citedIds) {
+        const found = findEntry(registry.entries, rawId);
         if (!found) {
-          return { ok: false, outcome: "failed", reason: `No registry entry matched "${args.identifier}".` };
+          invalidIds.push(rawId);
+        } else if (!seen.has(found.id)) {
+          seen.add(found.id);
+          citations.push({ id: found.id, name: found.name, url: found.url });
         }
-        const ws = loadWorkspace();
-        const exists = ws.pinnedIds.includes(found.id);
-        let pinnedIds = ws.pinnedIds;
-        if (args.pinned === true && !exists) pinnedIds = [found.id, ...ws.pinnedIds];
-        if (args.pinned === false && exists) pinnedIds = ws.pinnedIds.filter((id) => id !== found.id);
-        const saved = saveWorkspace({ ...ws, pinnedIds });
-        if (!saved.ok) {
-          return { ok: false, outcome: saved.outcome, reason: saved.reason };
-        }
+      }
+
+      if (invalidIds.length > 0 || citations.length === 0) {
+        return {
+          ok: false,
+          saved: false,
+          reason: `Every cited ID must exist in the official registry. Invalid: ${invalidIds.join(", ") || "none"}.`,
+        };
+      }
+
+      const sourceMeta = makeSourceMeta(registry);
+      const limitations =
+        typeof args.limitations === "string" && args.limitations.trim()
+          ? args.limitations.trim()
+          : `Based on official catalog snapshot dated ${sourceMeta.commitDate.slice(0, 10)} (commit ${sourceMeta.commit.slice(0, 7)}). Pricing and live uptime are not guaranteed.`;
+      const nextStep = typeof args.nextStep === "string" ? args.nextStep.trim() : "";
+      const note = typeof args.note === "string" ? args.note.trim() : "";
+
+      const fullProposal = {
+        action: "save_report",
+        destination: `browser localStorage (${STORAGE_KEY})`,
+        title,
+        summary,
+        limitations,
+        nextStep,
+        note,
+        citations,
+        sourceCommit: sourceMeta.commit,
+        sourceDate: sourceMeta.commitDate.slice(0, 10),
+        requestKey: typeof args.requestKey === "string" ? args.requestKey.trim() : "",
+      };
+
+      // Deduplication check before prompting or writing.
+      const dedupeKey = buildSaveDedupeKey(fullProposal);
+      if (processedSaveKeys.has(dedupeKey)) {
+        const existing = processedSaveKeys.get(dedupeKey);
         return {
           ok: true,
-          receipt: {
-            action: "pin_registry_entry",
-            entryId: found.id,
-            pinned: args.pinned,
-            workspaceVersion: saved.workspace.version,
-          },
-          entryName: found.name,
-          pinnedCount: saved.workspace.pinnedIds.length,
+          saved: false,
+          duplicatePrevented: true,
+          report: existing.report,
+          workspaceVersion: existing.workspaceVersion,
+          message: "This exact report was already saved once; duplicate write skipped.",
         };
-      } catch (err) {
-        return { ok: false, outcome: "failed", reason: err instanceof Error ? err.message : "Failed to update pin." };
       }
-    },
-  });
 
-  registerValidated(actions, {
-    name: "remove_research_brief",
-    description: "Permanently delete a single saved research brief from local browser storage. Requires explicit visitor confirmation.",
-    effect: "irreversible",
-    availability: "local-only",
-    inputSchema: {
-      type: "object",
-      properties: {
-        briefId: { type: "string", description: "Id of the saved research brief to delete." },
-        expectedVersion: { type: "integer", description: "Optional workspace version counter from get_workspace_briefs." },
-      },
-      required: ["briefId"],
-      additionalProperties: false,
-    },
-    execute: async (args) => {
-      const ws = loadWorkspace();
-      if (Number.isInteger(args.expectedVersion) && args.expectedVersion !== ws.version) {
+      // Mandatory internal approval showing FULL untruncated content.
+      const confirmer = resolveSaveConfirmer(ctx);
+      if (!confirmer) {
         return {
           ok: false,
-          outcome: "failed",
-          reason: `Workspace version mismatch (expected ${args.expectedVersion}, current ${ws.version}). Reload briefs first.`,
+          saved: false,
+          outcome: "refused",
+          reason: "Save confirmation dialog is unavailable; nothing was saved.",
         };
       }
-      const target = ws.briefs.find((b) => b.id === args.briefId);
-      if (!target) {
-        return { ok: false, outcome: "failed", reason: `Brief "${args.briefId}" does not exist.` };
+
+      let approved = false;
+      try {
+        const decision = await confirmer(fullProposal);
+        approved = decision === true;
+      } catch {
+        approved = false;
       }
-      const saved = saveWorkspace({
-        ...ws,
-        briefs: ws.briefs.filter((b) => b.id !== args.briefId),
+
+      if (!approved) {
+        return {
+          ok: false,
+          saved: false,
+          outcome: "cancelled",
+          reason: "Save cancelled because the visitor did not approve.",
+        };
+      }
+
+      // Re-check deduplication lock after async dialog approval to guarantee single save.
+      if (processedSaveKeys.has(dedupeKey)) {
+        const existing = processedSaveKeys.get(dedupeKey);
+        return {
+          ok: true,
+          saved: false,
+          duplicatePrevented: true,
+          report: existing.report,
+          workspaceVersion: existing.workspaceVersion,
+          message: "This exact report was already saved once; duplicate write skipped.",
+        };
+      }
+
+      const workspace = loadWorkspace();
+      const report = {
+        id: makeReportId(),
+        title,
+        summary: nextStep ? `${summary}\n\nNext step: ${nextStep}` : summary,
+        limitations,
+        citations,
+        sourceCommit: sourceMeta.commit,
+        note,
+        createdAt: new Date().toISOString(),
+      };
+
+      const persisted = saveWorkspace({
+        ...workspace,
+        briefs: [report, ...workspace.briefs],
       });
-      if (!saved.ok) {
-        return { ok: false, outcome: saved.outcome, reason: saved.reason };
+
+      if (!persisted.ok) {
+        return {
+          ok: false,
+          saved: false,
+          outcome: persisted.outcome,
+          reason: persisted.reason,
+        };
       }
+
+      processedSaveKeys.set(dedupeKey, {
+        report,
+        workspaceVersion: persisted.workspace.version,
+      });
+
       return {
         ok: true,
-        receipt: {
-          action: "remove_research_brief",
-          deletedBriefId: target.id,
-          deletedTitle: target.title,
-          workspaceVersion: saved.workspace.version,
-        },
-        remainingBriefs: saved.workspace.briefs.length,
+        saved: true,
+        outcome: "succeeded",
+        workspaceVersion: persisted.workspace.version,
+        report,
       };
     },
   });
 
+  /* 4. delete_report (irreversible — confirmed ONCE by unmodified official runtime's confirmWebsiteActions) */
   registerValidated(actions, {
-    name: "clear_saved_briefs",
-    description: "Permanently delete all saved research briefs from local browser storage. Requires explicit visitor confirmation.",
+    name: "delete_report",
+    description:
+      "Permanently delete one saved report from browser storage. Irreversible: the official runtime confirms ONCE with the visitor before this handler runs.",
     effect: "irreversible",
     availability: "local-only",
     inputSchema: {
       type: "object",
       properties: {
-        expectedVersion: { type: "integer", description: "Optional workspace version counter guard." },
+        reportId: { type: "string", minLength: 1, maxLength: 120 },
+        expectedVersion: { type: "integer", minimum: 1 },
       },
+      required: ["reportId"],
       additionalProperties: false,
     },
     execute: async (args) => {
-      const ws = loadWorkspace();
-      if (Number.isInteger(args.expectedVersion) && args.expectedVersion !== ws.version) {
+      const workspace = loadWorkspace();
+      if (Number.isInteger(args.expectedVersion) && args.expectedVersion !== workspace.version) {
         return {
           ok: false,
-          outcome: "failed",
-          reason: `Workspace version mismatch (expected ${args.expectedVersion}, current ${ws.version}). Reload briefs first.`,
+          deleted: false,
+          reason: `Saved reports changed (expected v${args.expectedVersion}, current v${workspace.version}). Refresh before deleting.`,
         };
       }
-      if (ws.briefs.length === 0) {
-        return { ok: false, outcome: "failed", reason: "There are no saved research briefs to clear." };
+
+      const target = workspace.briefs.find((b) => b.id === args.reportId);
+      if (!target) {
+        return {
+          ok: false,
+          deleted: false,
+          reason: `Saved report "${args.reportId}" was not found.`,
+        };
       }
-      const count = ws.briefs.length;
-      const saved = saveWorkspace({ ...ws, briefs: [] });
-      if (!saved.ok) {
-        return { ok: false, outcome: saved.outcome, reason: saved.reason };
+
+      const persisted = saveWorkspace({
+        ...workspace,
+        briefs: workspace.briefs.filter((b) => b.id !== args.reportId),
+      });
+
+      if (!persisted.ok) {
+        return {
+          ok: false,
+          deleted: false,
+          outcome: persisted.outcome,
+          reason: persisted.reason,
+        };
       }
+
       return {
         ok: true,
-        receipt: { action: "clear_saved_briefs", deletedCount: count, workspaceVersion: saved.workspace.version },
+        deleted: true,
+        outcome: "succeeded",
+        deletedId: target.id,
+        deletedTitle: target.title,
+        workspaceVersion: persisted.workspace.version,
+        remainingReports: persisted.workspace.briefs.length,
       };
     },
   });
-}
-
-export function reviewIrreversiblePrecheck(actionName, args = {}) {
-  const ws = loadWorkspace();
-  if (actionName === "remove_research_brief") {
-    if (Number.isInteger(args.expectedVersion) && args.expectedVersion !== ws.version) {
-      return { refusal: `Workspace changed (expected v${args.expectedVersion}, current v${ws.version}). Please retry.` };
-    }
-    const brief = ws.briefs.find((b) => b.id === args.briefId);
-    if (!brief) {
-      return { refusal: `Brief "${args.briefId}" was not found.` };
-    }
-    return {
-      title: "Delete Research Brief",
-      summary: `Permanently delete "${brief.title}" from local browser storage? This cannot be undone.`,
-      details: [
-        { label: "Brief Title", value: brief.title },
-        { label: "Citations", value: `${brief.citations?.length || 0} registry entries` },
-        { label: "Workspace Version", value: `v${ws.version}` },
-      ],
-    };
-  }
-  if (actionName === "clear_saved_briefs") {
-    if (Number.isInteger(args.expectedVersion) && args.expectedVersion !== ws.version) {
-      return { refusal: `Workspace changed (expected v${args.expectedVersion}, current v${ws.version}). Please retry.` };
-    }
-    if (ws.briefs.length === 0) {
-      return { refusal: "There are no saved research briefs to clear." };
-    }
-    return {
-      title: "Clear All Saved Briefs",
-      summary: `Permanently delete all ${ws.briefs.length} saved research brief(s)? Pinned entries will remain.`,
-      details: [
-        { label: "Briefs to Delete", value: String(ws.briefs.length) },
-        { label: "Pinned Entries Kept", value: String(ws.pinnedIds.length) },
-        { label: "Workspace Version", value: `v${ws.version}` },
-      ],
-    };
-  }
-  return null;
 }

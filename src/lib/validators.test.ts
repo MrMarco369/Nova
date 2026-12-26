@@ -20,7 +20,7 @@ test('validateHttpsUrl accepts HTTPS and rejects HTTP unless loopback allowed', 
 
 test('validateManifest passes valid MVP 0.3 manifest and catches missing fields', () => {
   const valid = validateManifest({
-    networks: [{ name: 'nova', front_man: 'nova_coordinator', hocon: './nova.network.json' }],
+    networks: [{ name: 'nova', front_man: 'coordinator', hocon: './nova.network.json' }],
     llm_router: { base_url: 'https://api.otari.ai/api/v1', mock: false },
     allowed_peers: ['https://montbaga.github.io'],
     peer_policy: { mode: 'closed', deny_origins: [] },
@@ -52,7 +52,8 @@ test('isOriginAllowed enforces closed peer policy and deny_origins', () => {
 
 test('classifyActionEffect separates read, write, irreversible, and unknown defaults', () => {
   assert.equal(classifyActionEffect('search_registry'), 'read');
-  assert.equal(classifyActionEffect('save_research_brief'), 'write');
-  assert.equal(classifyActionEffect('clear_saved_briefs'), 'irreversible');
+  assert.equal(classifyActionEffect('compare_sites'), 'read');
+  assert.equal(classifyActionEffect('save_report'), 'write');
+  assert.equal(classifyActionEffect('delete_report'), 'irreversible');
   assert.equal(classifyActionEffect('unknown_custom_action'), 'irreversible');
 });

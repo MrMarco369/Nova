@@ -3,22 +3,20 @@
   "networks": [
     {
       "name": "nova",
-      "front_man": "nova_coordinator",
+      "front_man": "coordinator",
       "hocon": "./nova.network.json",
-      "description": "Multi-agent Open Agentic Web research platform grounded in the 218-site official public registry, with consent-gated external peer interoperability.",
+      "description": "Tell Nova the job you need done. It finds agent-ready websites from the official 218-site registry, checks verified partner sites after your permission, and gives you a short report with proof.",
       "tags": [
         "agentified-website",
         "open-agentic-web",
-        "business-research",
-        "interoperability"
+        "research",
+        "verification"
       ],
       "sample_queries": [
-        "Give me an overview of the Open Agentic Web registry dataset and top categories.",
-        "Search for Trust & Security sites that are callable by peers.",
-        "Compare Agent Customs and RungLab Trust Peer using grounded registry data.",
-        "Ask Agent Customs to inspect https://montbaga.github.io/agent-customs/agent_customs for safety posture.",
-        "Save a research brief comparing two Discovery & Search networks.",
-        "Can you book a flight or charge a credit card?"
+        "Find agent-ready websites that check AI site safety.",
+        "Compare Agent Customs and RungLab Trust Peer side by side.",
+        "Ask Agent Customs to inspect https://montbaga.github.io/agent-customs/agent_customs and write a short report.",
+        "Save a short report comparing Agent Customs and RungLab Trust Peer."
       ]
     }
   ],
@@ -34,27 +32,27 @@
   "peer_policy": {
     "mode": "closed",
     "deny_origins": [],
-    "note": "Only explicitly listed origins in allowed_peers may be contacted, and only after visitor consent. Private context is deny-by-default."
+    "note": "Only explicitly listed origins in allowed_peers may be contacted, and only after visitor permission showing the address and full request."
   },
   "agent_mcp": {
     "protocol": "nsdeploy-agent-mcp/v1",
     "network": "nova",
-    "front_man": "nova_coordinator",
+    "front_man": "coordinator",
     "available": false,
     "reason": "This is a static bundle; a public MCP facade requires an application host."
   },
   "theme": {
-    "primary": "#1d4ed8"
+    "primary": "#0f766e"
   },
   "linking": {
     "protocol": "nsdeploy-link/v1",
     "exports": [
       {
         "network": "nova",
-        "front_man": "nova_coordinator",
+        "front_man": "coordinator",
         "aliases": [
           "nova",
-          "nova_coordinator"
+          "coordinator"
         ],
         "url": "nova"
       }
@@ -77,16 +75,10 @@
     "module": "./site-actions.js",
     "bridge": "./bridge/action-bridge.html",
     "agentTools": [
-      "get_registry_overview",
       "search_registry",
-      "inspect_registry_entry",
-      "compare_registry_entries",
-      "get_workspace_briefs",
-      "save_research_brief",
-      "update_brief_note",
-      "pin_registry_entry",
-      "remove_research_brief",
-      "clear_saved_briefs"
+      "compare_sites",
+      "save_report",
+      "delete_report"
     ]
   }
 }

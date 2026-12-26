@@ -36,13 +36,12 @@ export function ExternalConnectionsView({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 nova-enter">
       <div>
-        <h1 className="text-2xl font-bold text-slate-900">External Connections</h1>
-        <p className="mt-1 text-sm text-slate-600">
-          Partners listed in <code className="text-xs bg-slate-100 px-1 py-0.5 rounded">allowed_peers</code> (
-          {manifest?.allowed_peers?.length ?? VERIFIED_PEERS.length} origins). Peer calls execute inside your browser
-          using your chosen model router — never receiving your API key.
+        <h1 className="font-display text-3xl font-bold text-[#0F172A]">Partner Links</h1>
+        <p className="mt-1 text-sm text-[#475569]">
+          Two verified external AI sites on our closed allowlist ({manifest?.allowed_peers?.length ?? VERIFIED_PEERS.length} origins).
+          Every connection happens directly from your browser and never sends your API key.
         </p>
       </div>
 
@@ -167,11 +166,11 @@ export function ConsentPermissionsView({
   onClearConsents: () => void;
 }) {
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 nova-enter">
       <div>
-        <h1 className="text-2xl font-bold text-slate-900">Consent &amp; Permissions</h1>
-        <p className="mt-1 text-sm text-slate-600">
-          Origin-scoped peer policy, action effect classifications, and consent decisions recorded in this session.
+        <h1 className="font-display text-3xl font-bold text-[#0F172A]">Permissions &amp; Consent</h1>
+        <p className="mt-1 text-sm text-[#475569]">
+          See exactly which actions run automatically, which ask for your approval, and every choice made in this session.
         </p>
       </div>
 
@@ -316,12 +315,12 @@ export function ExecutionHistoryView({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 nova-enter">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Execution History</h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Secret-redacted audit trail of live runtime boots, local actions, consent choices, and manifest probes.
+          <h1 className="font-display text-3xl font-bold text-[#0F172A]">Activity Log</h1>
+          <p className="mt-1 text-sm text-[#475569]">
+            Complete secret-free record of actions, approvals, and checks run in this browser.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -471,12 +470,12 @@ export function ModelSettingsView({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 nova-enter">
       <div>
-        <h1 className="text-2xl font-bold text-slate-900">AI Model Settings (BYOK)</h1>
-        <p className="mt-1 text-sm text-slate-600">
-          Project Nova does not pay for or proxy visitor inference. Configure your own provider key directly inside the
-          official browser runtime settings panel.
+        <h1 className="font-display text-3xl font-bold text-[#0F172A]">AI Model Key</h1>
+        <p className="mt-1 text-sm text-[#475569]">
+          Search and comparisons work free with no key. To chat directly with Nova&apos;s 5 AI agents, connect your own
+          provider key directly inside your browser — we never store or see it.
         </p>
       </div>
 
@@ -575,11 +574,11 @@ export function SecurityPrivacyView() {
   const scan = useMemo(() => scanTextForSecrets(sample), [sample]);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 nova-enter">
       <div>
-        <h1 className="text-2xl font-bold text-slate-900">Security &amp; Privacy</h1>
-        <p className="mt-1 text-sm text-slate-600">
-          Verified trust boundaries and honest disclosures of MVP Profile 0.3 runtime limits.
+        <h1 className="font-display text-3xl font-bold text-[#0F172A]">Security &amp; Privacy</h1>
+        <p className="mt-1 text-sm text-[#475569]">
+          Clear safety boundaries, honest disclosures of current limits, and a local secret scanner.
         </p>
       </div>
 
@@ -688,11 +687,11 @@ export function DocumentationView() {
   ];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 nova-enter">
       <div>
-        <h1 className="text-2xl font-bold text-slate-900">Documentation</h1>
-        <p className="mt-1 text-sm text-slate-600">
-          Architecture, pinned specification reference, verification commands, and honest submission readiness matrix.
+        <h1 className="font-display text-3xl font-bold text-[#0F172A]">Documentation</h1>
+        <p className="mt-1 text-sm text-[#475569]">
+          Pinned Open Agentic Web specification, verification commands, and honest submission readiness checklist.
         </p>
       </div>
 

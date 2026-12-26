@@ -1,0 +1,34 @@
+name: Stage 1 check (official)
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: Public website URL
+        required: true
+        default: https://nova.shabbirahmedmrmohsin.workers.dev/
+      scripted_only:
+        description: "true = no API key needed (skips the real model request)"
+        required: true
+        default: "true"
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: cognizant-ai-labs/agentic-web
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run official checker
+        env:
+          SITE_URL: ${{ inputs.url }}
+          SCRIPTED: ${{ inputs.scripted_only }}
+          CONFORMANCE_OTARI_API_KEY: ${{ secrets.CONFORMANCE_OTARI_API_KEY }}
+        run: |
+          if [ "$SCRIPTED" = "true" ]; then
+            node conformance/check_site.mjs "$SITE_URL" --scripted-only
+          else
+            node conformance/check_site.mjs "$SITE_URL"
+          fi

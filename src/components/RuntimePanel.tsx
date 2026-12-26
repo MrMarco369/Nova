@@ -169,6 +169,25 @@ function openFullConsentDialog(payload: ReturnType<typeof buildFullConsentPayloa
   });
 }
 
+interface SaveReportProposal {
+  action: string;
+  destination: string;
+  title: string;
+  summary: string;
+  limitations: string;
+  nextStep?: string;
+  note?: string;
+  citations: Array<{ id: string; name: string; url: string }>;
+  sourceCommit: string;
+  sourceDate: string;
+}
+
+declare global {
+  interface Window {
+    __novaConfirmSave?: (proposal: SaveReportProposal) => Promise<boolean>;
+  }
+}
+
 export function RuntimePanel({
   workspace,
   pendingPrompt,
@@ -197,6 +216,44 @@ export function RuntimePanel({
     logConsentRef.current = onLogConsent;
     statusCbRef.current = onRuntimeStatusChange;
   }, [onLogEvent, onLogConsent, onRuntimeStatusChange]);
+
+  // Install mandatory full-content save approval handler used directly by public/site-actions.js save_report.
+  // With runner.js kept 100% unmodified, save_report enforces its own single confirmation dialog.
+  useEffect(() => {
+    window.__novaConfirmSave = async (proposal: SaveReportProposal): Promise<boolean> => {
+      const details: Record<string, string> = {
+        Action: proposal.action,
+        Destination: proposal.destination,
+        Title: proposal.title,
+        'Source date': proposal.sourceDate,
+        'Source commit': proposal.sourceCommit.slice(0, 7),
+        Sources: `${proposal.citations.length} cited site(s)`,
+      };
+      const approved = await openReviewDialog({
+        title: 'Approve saving this report?',
+        sentence:
+          'Review the full report content below. Nothing is saved to your browser until you click Approve and save.',
+        confirm: 'Approve and save',
+        decline: "Don't save",
+        details,
+        exact: redactSecrets(JSON.stringify(proposal, null, 2)),
+      });
+      logEventRef.current({
+        kind: 'action',
+        action: 'save_report',
+        effect: 'write',
+        origin: window.location.origin,
+        outcome: approved ? 'allowed' : 'declined',
+        detail: approved
+          ? `Visitor approved saving "${proposal.title}" after reviewing full content.`
+          : `Visitor declined saving "${proposal.title}"; nothing was written.`,
+      });
+      return approved;
+    };
+    return () => {
+      delete window.__novaConfirmSave;
+    };
+  }, []);
 
   useEffect(() => {
     if (bootedRef.current && bootAttempt === 0) return;
@@ -273,7 +330,7 @@ export function RuntimePanel({
 
         if (!needsKey && firstBot) {
           firstBot.textContent =
-            'I am Project Nova Coordinator. Ask me to search or compare the 218-site Open Agentic Web registry, save evidence-backed briefs, or request an independent inspection from Agent Customs or RungLab Trust Peer (with your consent).';
+            'I am Project Nova Coordinator. Tell me the job you need done: I will find up to 3 matching agent-ready sites, compare them, ask your permission before checking partner sites, and write a short report with proof.';
         }
 
         const routerUrl = engine.byokUrl || 'https://api.otari.ai/api/v1';
@@ -289,10 +346,10 @@ export function RuntimePanel({
           });
         } else {
           setStatus('ready');
-          setStatusText('Official runtime connected to Project Nova (nova_coordinator).');
+          setStatusText('Official runtime connected to Project Nova (coordinator).');
           statusCbRef.current({
             state: 'ready',
-            message: 'Connected to nova_coordinator',
+            message: 'Connected to coordinator',
             routerUrl,
             modelName,
           });
@@ -344,25 +401,25 @@ export function RuntimePanel({
     <div className={visible ? 'block' : 'hidden'}>
       <div
         role="status"
-        className={`mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${
+        className={`mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3.5 text-sm ${
           status === 'ready'
-            ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+            ? 'border-emerald-200 bg-[#ECFDF5] text-emerald-950'
             : status === 'needs_key'
-            ? 'border-amber-200 bg-amber-50 text-amber-900'
+            ? 'border-amber-200 bg-[#FFFBEB] text-amber-950'
             : status === 'error'
-            ? 'border-red-200 bg-red-50 text-red-900'
-            : 'border-slate-200 bg-slate-50 text-slate-700'
+            ? 'border-red-200 bg-[#FEF2F2] text-red-950'
+            : 'border-[#E4E7EE] bg-white text-[#334155]'
         }`}
       >
         <div className="flex items-center gap-2.5 min-w-0">
           {status === 'ready' ? (
-            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-700" />
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-[#047857]" />
           ) : status === 'needs_key' ? (
-            <KeyRound className="w-4 h-4 shrink-0 text-amber-700" />
+            <KeyRound className="w-4 h-4 shrink-0 text-[#B45309]" />
           ) : status === 'error' ? (
-            <AlertCircle className="w-4 h-4 shrink-0 text-red-700" />
+            <AlertCircle className="w-4 h-4 shrink-0 text-[#B91C1C]" />
           ) : (
-            <RefreshCw className="w-4 h-4 shrink-0 animate-spin text-slate-600" />
+            <RefreshCw className="w-4 h-4 shrink-0 animate-spin text-[#475569]" />
           )}
           <span className="leading-snug">{statusText}</span>
         </div>
@@ -371,9 +428,9 @@ export function RuntimePanel({
             <button
               type="button"
               onClick={onOpenSettings}
-              className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 whitespace-nowrap"
+              className="rounded-xl bg-[#0F172A] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#1E293B] transition-colors whitespace-nowrap min-h-[36px]"
             >
-              Open model settings
+              Add AI key
             </button>
           )}
           {status === 'error' && (
@@ -383,7 +440,7 @@ export function RuntimePanel({
                 bootedRef.current = false;
                 setBootAttempt((n) => n + 1);
               }}
-              className="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-medium text-red-800 hover:bg-red-50 whitespace-nowrap"
+              className="rounded-xl border border-red-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#B91C1C] hover:bg-red-50 whitespace-nowrap min-h-[36px]"
             >
               Retry boot
             </button>

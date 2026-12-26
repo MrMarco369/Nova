@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { CheckCircle2, AlertTriangle, XCircle, RefreshCw } from 'lucide-react';
+import { Check, CheckCircle2, Copy, AlertTriangle, XCircle, RefreshCw } from 'lucide-react';
 import type { AgentManifest, NetworkToolNode, ResolvedNetwork } from '../lib/types';
 import { validateManifest } from '../lib/validators';
 
@@ -10,77 +10,119 @@ interface ManifestInspectorProps {
 
 export function ManifestInspectorView({ manifest, onReload }: ManifestInspectorProps) {
   const [showRaw, setShowRaw] = useState(true);
+  const [copied, setCopied] = useState(false);
   const findings = manifest ? validateManifest(manifest) : [];
+  const passCount = findings.filter((f) => f.status === 'PASS').length;
+  const warnCount = findings.filter((f) => f.status === 'WARN').length;
+  const failCount = findings.filter((f) => f.status === 'FAIL').length;
+
+  const handleCopy = async () => {
+    if (!manifest) return;
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(manifest, null, 2));
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // clipboard unavailable
+    }
+  };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 nova-enter">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Manifest Inspector</h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Live inspection of Project Nova&apos;s published <code className="text-xs bg-slate-100 px-1 py-0.5 rounded">/agent-manifest.json</code> against MVP Profile 0.3 rules.
+          <h1 className="font-display text-3xl font-bold text-[#0F172A]">Manifest Inspector</h1>
+          <p className="mt-1 text-sm text-[#475569]">
+            Live check of Project Nova&apos;s published{' '}
+            <code className="text-xs bg-[#F1F3F7] px-1.5 py-0.5 rounded font-mono">/agent-manifest.json</code> against
+            MVP Profile 0.3 rules.
           </p>
         </div>
         <button
           type="button"
           onClick={onReload}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 min-h-[40px] whitespace-nowrap"
+          className="inline-flex items-center gap-1.5 rounded-xl border border-[#CBD2DF] bg-white px-4 py-2 text-sm font-medium text-[#0F172A] hover:bg-[#F7F8FA] min-h-[42px] whitespace-nowrap"
         >
           <RefreshCw className="w-4 h-4" />
-          Re-fetch live file
+          Re-check live file
         </button>
       </div>
 
       {!manifest ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
-          Loading /agent-manifest.json…
-        </div>
+        <div className="nova-card p-10 text-center text-sm text-[#64748B]">Loading /agent-manifest.json…</div>
       ) : (
         <>
-          <div className="rounded-xl border border-slate-200 bg-white divide-y divide-slate-100">
+          <div className="grid grid-cols-3 gap-4">
+            <div className="nova-card p-4">
+              <p className="text-xs text-[#64748B]">Passed</p>
+              <p className="mt-1 font-display text-2xl font-bold text-[#047857] tabular-nums">{passCount}</p>
+            </div>
+            <div className="nova-card p-4">
+              <p className="text-xs text-[#64748B]">Warnings</p>
+              <p className="mt-1 font-display text-2xl font-bold text-[#B45309] tabular-nums">{warnCount}</p>
+            </div>
+            <div className="nova-card p-4">
+              <p className="text-xs text-[#64748B]">Errors</p>
+              <p className="mt-1 font-display text-2xl font-bold text-[#B91C1C] tabular-nums">{failCount}</p>
+            </div>
+          </div>
+
+          <div className="nova-card divide-y divide-[#E4E7EE]">
             {findings.map((f) => (
               <div key={f.id} className="px-5 py-3.5 flex items-start gap-3">
                 {f.status === 'PASS' ? (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                  <CheckCircle2 className="w-4 h-4 text-[#047857] shrink-0 mt-0.5" />
                 ) : f.status === 'WARN' ? (
-                  <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <AlertTriangle className="w-4 h-4 text-[#B45309] shrink-0 mt-0.5" />
                 ) : (
-                  <XCircle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
+                  <XCircle className="w-4 h-4 text-[#B91C1C] shrink-0 mt-0.5" />
                 )}
                 <div className="min-w-0">
-                  <p className="text-sm font-medium text-slate-900">
-                    <span className="font-mono text-xs text-slate-500 mr-2">{f.code} {f.id}</span>
+                  <p className="text-sm font-medium text-[#0F172A]">
+                    <span className="font-mono text-xs text-[#64748B] mr-2">
+                      {f.code} {f.id}
+                    </span>
                     <span
                       className={
                         f.status === 'PASS'
-                          ? 'text-emerald-700'
+                          ? 'text-[#047857]'
                           : f.status === 'WARN'
-                          ? 'text-amber-700'
-                          : 'text-red-700'
+                          ? 'text-[#B45309]'
+                          : 'text-[#B91C1C]'
                       }
                     >
                       {f.status}
                     </span>
                   </p>
-                  <p className="mt-0.5 text-xs text-slate-600">{f.message}</p>
+                  <p className="mt-0.5 text-xs text-[#475569]">{f.message}</p>
                 </div>
               </div>
             ))}
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-            <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between">
-              <span className="text-sm font-semibold text-slate-900">Published JSON document</span>
-              <button
-                type="button"
-                onClick={() => setShowRaw((v) => !v)}
-                className="text-xs font-medium text-blue-700 hover:underline"
-              >
-                {showRaw ? 'Hide JSON' : 'Show JSON'}
-              </button>
+          <div className="nova-card overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#E4E7EE] flex flex-wrap items-center justify-between gap-2">
+              <span className="text-sm font-semibold text-[#0F172A]">Published JSON document</span>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleCopy}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[#334155] hover:text-[#0F172A]"
+                >
+                  {copied ? <Check className="w-3.5 h-3.5 text-[#047857]" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copied ? 'Copied' : 'Copy JSON'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowRaw((v) => !v)}
+                  className="text-xs font-semibold text-[#1D4ED8] hover:underline"
+                >
+                  {showRaw ? 'Hide JSON' : 'Show JSON'}
+                </button>
+              </div>
             </div>
             {showRaw && (
-              <pre className="p-4 text-xs font-mono text-slate-800 bg-slate-50 overflow-x-auto max-h-[480px]">
+              <pre className="p-4 text-xs font-mono text-[#0F172A] bg-[#F7F8FA] overflow-x-auto max-h-[480px]">
                 {JSON.stringify(manifest, null, 2)}
               </pre>
             )}
@@ -98,32 +140,34 @@ interface NetworkExplorerProps {
 export function NetworkExplorerView({ network }: NetworkExplorerProps) {
   const agents: NetworkToolNode[] = (network?.tools || []).filter((t) => !t.toolbox);
   const toolboxes: NetworkToolNode[] = (network?.tools || []).filter((t) => Boolean(t.toolbox));
-  const [selectedName, setSelectedName] = useState<string>('nova_coordinator');
+  const [selectedName, setSelectedName] = useState<string>('coordinator');
 
-  const selectedAgent =
-    agents.find((a) => a.name === selectedName) || agents[0] || null;
+  const selectedAgent = agents.find((a) => a.name === selectedName) || agents[0] || null;
 
   const specialistPositions: Record<string, { x: number; y: number }> = {
-    research_agent: { x: 115, y: 185 },
-    analysis_agent: { x: 295, y: 185 },
-    discovery_agent: { x: 475, y: 185 },
-    verification_agent: { x: 655, y: 185 },
+    finder: { x: 165, y: 185 },
+    checker: { x: 385, y: 185 },
+    reporter: { x: 605, y: 185 },
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 nova-enter">
       <div>
-        <h1 className="text-2xl font-bold text-slate-900">Agent Network Explorer</h1>
-        <p className="mt-1 text-sm text-slate-600">
-          Interactive topology loaded directly from <code className="text-xs bg-slate-100 px-1 py-0.5 rounded">/nova.network.json</code>{' '}
-          ({agents.length} LLM agents, {toolboxes.length} website toolbox actions, 2 verified external peers).
+        <h1 className="font-display text-3xl font-bold text-[#0F172A]">Network Map</h1>
+        <p className="mt-1 text-sm text-[#475569]">
+          Click any agent below to inspect its real instructions and assigned tools ({agents.length} AI agents,{' '}
+          {toolboxes.length} website actions, 2 verified partner sites).
         </p>
       </div>
 
       {/* SVG Topology */}
-      <div className="rounded-xl border border-slate-200 bg-white p-4 overflow-x-auto">
-        <svg viewBox="0 0 770 295" className="w-full min-w-[600px] h-auto" role="img" aria-label="Project Nova multi-agent network graph">
-          {/* Coordinator to Specialists */}
+      <div className="nova-card p-5 overflow-x-auto">
+        <svg
+          viewBox="0 0 770 295"
+          className="w-full min-w-[600px] h-auto"
+          role="img"
+          aria-label="Project Nova 4-agent network graph"
+        >
           {Object.entries(specialistPositions).map(([name, pos]) => (
             <line
               key={name}
@@ -131,64 +175,58 @@ export function NetworkExplorerView({ network }: NetworkExplorerProps) {
               y1={76}
               x2={pos.x}
               y2={pos.y - 26}
-              stroke="#94A3B8"
-              strokeWidth={1.5}
+              stroke="#CBD2DF"
+              strokeWidth={1.75}
             />
           ))}
-          {/* Discovery to External Peers */}
-          <line x1={475} y1={211} x2={380} y2={250} stroke="#0F766E" strokeWidth={1.5} strokeDasharray="4 3" />
-          <line x1={475} y1={211} x2={570} y2={250} stroke="#0F766E" strokeWidth={1.5} strokeDasharray="4 3" />
+          <line x1={385} y1={211} x2={285} y2={250} stroke="#047857" strokeWidth={1.5} strokeDasharray="4 3" />
+          <line x1={385} y1={211} x2={485} y2={250} stroke="#047857" strokeWidth={1.5} strokeDasharray="4 3" />
 
-          {/* Front Coordinator Node */}
-          <g
-            onClick={() => setSelectedName('nova_coordinator')}
-            className="cursor-pointer"
-          >
+          <g onClick={() => setSelectedName('coordinator')} className="cursor-pointer">
             <rect
               x={275}
               y={24}
               width={220}
               height={52}
-              rx={10}
-              fill={selectedName === 'nova_coordinator' ? '#1D4ED8' : '#EFF6FF'}
-              stroke="#1D4ED8"
+              rx={12}
+              fill={selectedName === 'coordinator' ? '#0F766E' : '#F0FDFA'}
+              stroke="#0F766E"
               strokeWidth={1.5}
             />
             <text
               x={385}
               y={47}
               textAnchor="middle"
-              fill={selectedName === 'nova_coordinator' ? '#FFFFFF' : '#1E3A8A'}
+              fill={selectedName === 'coordinator' ? '#FFFFFF' : '#115E59'}
               fontSize={12}
               fontWeight={600}
               fontFamily="JetBrains Mono, monospace"
             >
-              nova_coordinator
+              coordinator
             </text>
             <text
               x={385}
               y={64}
               textAnchor="middle"
-              fill={selectedName === 'nova_coordinator' ? '#DBEAFE' : '#475569'}
+              fill={selectedName === 'coordinator' ? '#CCFBF1' : '#475569'}
               fontSize={10}
             >
-              front_man · delegates &amp; synthesizes
+              Front coordinator
             </text>
           </g>
 
-          {/* Specialist Nodes */}
           {Object.entries(specialistPositions).map(([name, pos]) => {
             const active = selectedName === name;
             return (
               <g key={name} onClick={() => setSelectedName(name)} className="cursor-pointer">
                 <rect
-                  x={pos.x - 80}
+                  x={pos.x - 85}
                   y={pos.y - 26}
-                  width={160}
+                  width={170}
                   height={52}
-                  rx={9}
+                  rx={11}
                   fill={active ? '#0F172A' : '#FFFFFF'}
-                  stroke={active ? '#0F172A' : '#CBD5E1'}
+                  stroke={active ? '#0F172A' : '#CBD2DF'}
                   strokeWidth={1.5}
                 />
                 <text
@@ -196,7 +234,7 @@ export function NetworkExplorerView({ network }: NetworkExplorerProps) {
                   y={pos.y - 3}
                   textAnchor="middle"
                   fill={active ? '#FFFFFF' : '#0F172A'}
-                  fontSize={11}
+                  fontSize={12}
                   fontWeight={600}
                   fontFamily="JetBrains Mono, monospace"
                 >
@@ -215,43 +253,41 @@ export function NetworkExplorerView({ network }: NetworkExplorerProps) {
             );
           })}
 
-          {/* Verified External Peers */}
           <g>
-            <rect x={285} y={248} width={190} height={36} rx={7} fill="#F0FDFA" stroke="#0F766E" strokeWidth={1.2} />
-            <text x={380} y={270} textAnchor="middle" fill="#115E59" fontSize={10} fontWeight={600}>
+            <rect x={190} y={248} width={190} height={36} rx={9} fill="#ECFDF5" stroke="#047857" strokeWidth={1.2} />
+            <text x={285} y={270} textAnchor="middle" fill="#065F46" fontSize={10} fontWeight={600}>
               Agent Customs (external peer)
             </text>
           </g>
           <g>
-            <rect x={485} y={248} width={190} height={36} rx={7} fill="#F0FDFA" stroke="#0F766E" strokeWidth={1.2} />
-            <text x={580} y={270} textAnchor="middle" fill="#115E59" fontSize={10} fontWeight={600}>
+            <rect x={390} y={248} width={190} height={36} rx={9} fill="#ECFDF5" stroke="#047857" strokeWidth={1.2} />
+            <text x={485} y={270} textAnchor="middle" fill="#065F46" fontSize={10} fontWeight={600}>
               RungLab Trust Peer (external)
             </text>
           </g>
         </svg>
       </div>
 
-      {/* Selected Agent Inspector */}
       {selectedAgent && (
-        <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+        <div className="nova-card p-6 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
-              <h2 className="font-mono text-base font-bold text-slate-900">{selectedAgent.name}</h2>
-              <p className="mt-1 text-sm text-slate-600">{selectedAgent.function?.description}</p>
+              <h2 className="font-mono text-base font-bold text-[#0F172A]">{selectedAgent.name}</h2>
+              <p className="mt-1 text-sm text-[#475569]">{selectedAgent.function?.description}</p>
             </div>
-            <span className="text-xs text-slate-500">
-              Model hint: <code className="font-mono">{network?.llm_config?.model_name || 'alibaba/qwen3.8-flash'}</code> · max_steps:{' '}
-              <span className="font-mono">{network?.max_steps ?? 12}</span>
+            <span className="text-xs text-[#64748B]">
+              Model hint: <code className="font-mono">{network?.llm_config?.model_name || 'alibaba/qwen3.8-flash'}</code>{' '}
+              · max_steps: <span className="font-mono">{network?.max_steps ?? 12}</span>
             </span>
           </div>
 
           <div>
-            <h3 className="text-xs font-semibold text-slate-700 mb-2">Assigned tools &amp; delegation targets</h3>
+            <h3 className="text-xs font-semibold text-[#334155] mb-2">Assigned tools &amp; delegation targets</h3>
             <ul className="flex flex-wrap gap-2">
               {(selectedAgent.tools || []).map((tool) => (
                 <li
                   key={tool}
-                  className="font-mono text-xs text-slate-800 bg-slate-100 rounded px-2 py-1 break-all"
+                  className="font-mono text-xs text-[#0F172A] bg-[#F1F3F7] border border-[#E4E7EE] rounded-lg px-2.5 py-1 break-all"
                 >
                   {tool}
                 </li>
@@ -260,8 +296,10 @@ export function NetworkExplorerView({ network }: NetworkExplorerProps) {
           </div>
 
           <div>
-            <h3 className="text-xs font-semibold text-slate-700 mb-2">Published instructions (expanded, public by spec §2.2)</h3>
-            <pre className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs font-mono text-slate-700 whitespace-pre-wrap overflow-x-auto max-h-[300px]">
+            <h3 className="text-xs font-semibold text-[#334155] mb-2">
+              Published instructions (public by design — never contains secrets)
+            </h3>
+            <pre className="rounded-xl border border-[#E4E7EE] bg-[#F7F8FA] p-4 text-xs font-mono text-[#334155] whitespace-pre-wrap overflow-x-auto max-h-[300px]">
               {Object.entries(network?.commondefs?.replacement_strings || {}).reduce(
                 (text, [key, value]) => text.split(`{${key}}`).join(value),
                 selectedAgent.instructions || ''

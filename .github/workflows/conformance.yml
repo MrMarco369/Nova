@@ -4,13 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       site_url:
-        description: 'Public HTTPS URL of deployed Project Nova site (e.g. https://your-site.netlify.app/)'
+        description: 'Public HTTPS URL of deployed Project Nova site'
         required: true
+        default: 'https://nova.shabbirahmedmrmohsin.workers.dev/'
         type: string
       scripted_only:
-        description: 'Run only scripted checks (skip real LLM request P2)'
+        description: 'true = no API key needed (skips real LLM request P2)'
         required: false
-        default: false
+        default: true
         type: boolean
 
 permissions:
@@ -22,7 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Checkout official agentic-web conformance checker
+      - name: Checkout official agentic-web conformance checker (pinned commit)
         uses: actions/checkout@v4
         with:
           repository: cognizant-ai-labs/agentic-web

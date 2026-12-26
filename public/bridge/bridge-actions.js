@@ -1,6 +1,7 @@
 /**
  * Actions shared by Project Nova with other Open Agentic Web sites via its action bridge.
- * Strictly read-only public dataset queries with no DOM access and no private context.
+ * Strictly read-only public registry queries (search_registry and compare_sites ONLY).
+ * save_report and delete_report are NEVER exposed through the bridge.
  */
 
 const REGISTRY_URL = new URL("../data/agentic_registry.json", import.meta.url).href;
@@ -58,6 +59,14 @@ function validateBridgeArgs(schema, args) {
       if (Number.isFinite(rule.minimum) && val < rule.minimum) return { ok: false, reason: `${key} must be >= ${rule.minimum}.` };
       if (Number.isFinite(rule.maximum) && val > rule.maximum) return { ok: false, reason: `${key} must be <= ${rule.maximum}.` };
     }
+    if (rule.type === "array") {
+      if (!Array.isArray(val)) return { ok: false, reason: `${key} must be an array.` };
+      if (Number.isFinite(rule.minItems) && val.length < rule.minItems) return { ok: false, reason: `${key} requires at least ${rule.minItems} items.` };
+      if (Number.isFinite(rule.maxItems) && val.length > rule.maxItems) return { ok: false, reason: `${key} allows at most ${rule.maxItems} items.` };
+      if (rule.items?.type === "string" && val.some((item) => typeof item !== "string" || !item.trim())) {
+        return { ok: false, reason: `${key} items must be non-empty strings.` };
+      }
+    }
   }
   return { ok: true, value: input };
 }
@@ -76,31 +85,9 @@ function registerValidated(actions, def) {
 
 export function registerActions(actions) {
   registerValidated(actions, {
-    name: "get_registry_overview",
-    description:
-      "Read summary statistics, source commit metadata, and category counts from Project Nova's copy of the public Open Agentic Web registry. Changes nothing.",
-    effect: "read",
-    availability: "bridge",
-    callerOrigins: EVERY_SITE,
-    inputSchema: {
-      type: "object",
-      properties: {},
-      additionalProperties: false,
-    },
-    execute: async () => {
-      const registry = await getRegistry();
-      return {
-        ok: true,
-        source: registry.source,
-        stats: registry.stats,
-      };
-    },
-  });
-
-  registerValidated(actions, {
     name: "search_registry",
     description:
-      "Search Project Nova's public copy of the 218-site Open Agentic Web registry by query, category, or peer-callable hint. Changes nothing.",
+      "Search Project Nova's public copy of the 218-site Open Agentic Web registry by query, category, no-key hint, or peer-callable hint. Changes nothing.",
     effect: "read",
     availability: "bridge",
     callerOrigins: EVERY_SITE,
@@ -109,7 +96,8 @@ export function registerActions(actions) {
       properties: {
         query: { type: "string" },
         category: { type: "string" },
-        callableByPeersOnly: { type: "boolean" },
+        noKeyOnly: { type: "boolean" },
+        peerCallableOnly: { type: "boolean" },
         limit: { type: "integer", minimum: 1, maximum: 20 },
       },
       additionalProperties: false,
@@ -118,21 +106,23 @@ export function registerActions(actions) {
       const registry = await getRegistry();
       const query = typeof args.query === "string" ? args.query.trim().toLowerCase() : "";
       const category = typeof args.category === "string" ? args.category.trim().toLowerCase() : "";
-      const limit = Math.min(Math.max(Number.isInteger(args.limit) ? args.limit : 8, 1), 20);
+      const limit = Math.min(Math.max(Number.isInteger(args.limit) ? args.limit : 3, 1), 20);
       let matches = registry.entries;
-      if (query) {
-        matches = matches.filter(
-          (e) =>
-            e.name.toLowerCase().includes(query) ||
-            e.description.toLowerCase().includes(query) ||
-            e.url.toLowerCase().includes(query)
-        );
-      }
       if (category && category !== "all") {
         matches = matches.filter((e) => e.category.toLowerCase() === category);
       }
-      if (args.callableByPeersOnly === true) {
-        matches = matches.filter((e) => e.callableByPeersHint);
+      if (args.noKeyOnly === true) {
+        matches = matches.filter((e) => e.noKeyOrLocalHint === true);
+      }
+      if (args.peerCallableOnly === true) {
+        matches = matches.filter((e) => e.callableByPeersHint === true);
+      }
+      if (query) {
+        const words = query.split(/\s+/).filter(Boolean);
+        matches = matches.filter((e) => {
+          const hay = `${e.name} ${e.description} ${e.url} ${e.category}`.toLowerCase();
+          return words.every((w) => hay.includes(w));
+        });
       }
       return {
         ok: true,
@@ -144,25 +134,43 @@ export function registerActions(actions) {
   });
 
   registerValidated(actions, {
-    name: "inspect_registry_entry",
-    description: "Read public registry metadata for one listed agentic website by id, name, or URL. Changes nothing.",
+    name: "compare_sites",
+    description:
+      "Compare 2 to 3 public Open Agentic Web registry entries side by side. Read-only; changes nothing.",
     effect: "read",
     availability: "bridge",
     callerOrigins: EVERY_SITE,
     inputSchema: {
       type: "object",
       properties: {
-        identifier: { type: "string" },
+        identifiers: {
+          type: "array",
+          minItems: 2,
+          maxItems: 3,
+          items: { type: "string" },
+        },
       },
-      required: ["identifier"],
+      required: ["identifiers"],
       additionalProperties: false,
     },
     execute: async (args) => {
-      if (!args.identifier.trim()) return { ok: false, reason: "identifier must be a non-empty string." };
       const registry = await getRegistry();
-      const found = findEntry(registry.entries, args.identifier);
-      if (!found) return { ok: false, reason: `No registry entry matched "${args.identifier}".` };
-      return { ok: true, source: registry.source, entry: found };
+      const matched = [];
+      const missing = [];
+      const seen = new Set();
+      for (const rawId of args.identifiers) {
+        const found = findEntry(registry.entries, rawId);
+        if (!found) {
+          missing.push(rawId);
+        } else if (!seen.has(found.id)) {
+          seen.add(found.id);
+          matched.push(found);
+        }
+      }
+      if (matched.length < 2) {
+        return { ok: false, reason: "Need at least 2 matching registry sites to compare." };
+      }
+      return { ok: true, source: registry.source, sites: matched, missing };
     },
   });
 }

@@ -1,29 +1,58 @@
-import { useMemo, useState } from 'react';
-import { Bookmark, ExternalLink, Globe, Search, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Bookmark,
+  ChevronDown,
+  ChevronUp,
+  ExternalLink,
+  GitCompare,
+  Globe,
+  LayoutGrid,
+  List,
+  Search,
+  X,
+} from 'lucide-react';
 import type { AgentManifest, RegistryDataset, RegistryEntry } from '../lib/types';
 import { validateHttpsUrl, validateManifest } from '../lib/validators';
 
 interface DiscoveryViewProps {
   dataset: RegistryDataset | null;
   pinnedIds: string[];
+  initialCategory?: string;
+  initialQuery?: string;
   onTogglePin: (entry: RegistryEntry) => void;
   onSaveComparisonBrief: (entries: RegistryEntry[]) => void;
+  onRunPrompt: (prompt: string) => void;
   onProbeManifestLogged: (origin: string, outcome: 'succeeded' | 'error' | 'declined', detail: string) => void;
 }
 
 export function DiscoveryView({
   dataset,
   pinnedIds,
+  initialCategory = 'All',
+  initialQuery = '',
   onTogglePin,
   onSaveComparisonBrief,
+  onRunPrompt,
   onProbeManifestLogged,
 }: DiscoveryViewProps) {
-  const [query, setQuery] = useState('');
-  const [category, setCategory] = useState('All');
+  const [query, setQuery] = useState(initialQuery);
+  const [category, setCategory] = useState(initialCategory);
   const [callableOnly, setCallableOnly] = useState(false);
   const [localOnly, setLocalOnly] = useState(false);
+  const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [compareOpen, setCompareOpen] = useState(false);
   const [inspected, setInspected] = useState<RegistryEntry | null>(null);
+  const [proberOpen, setProberOpen] = useState(false);
+
+  // Sync incoming search/category shortcuts from Home or Saved
+  useEffect(() => {
+    setCategory(initialCategory || 'All');
+  }, [initialCategory]);
+
+  useEffect(() => {
+    setQuery(initialQuery || '');
+  }, [initialQuery]);
 
   // Live external manifest prober state (explicit consent before contact)
   const [probeUrl, setProbeUrl] = useState('https://montbaga.github.io/agent-customs/agent-manifest.json');
@@ -45,17 +74,14 @@ export function DiscoveryView({
   const filtered = useMemo(() => {
     if (!dataset) return [];
     const q = query.trim().toLowerCase();
+    const words = q.split(/\s+/).filter(Boolean);
     return dataset.entries.filter((e) => {
       if (category !== 'All' && e.category !== category) return false;
       if (callableOnly && !e.callableByPeersHint) return false;
       if (localOnly && !e.noKeyOrLocalHint) return false;
-      if (!q) return true;
-      return (
-        e.name.toLowerCase().includes(q) ||
-        e.description.toLowerCase().includes(q) ||
-        e.author.toLowerCase().includes(q) ||
-        e.url.toLowerCase().includes(q)
-      );
+      if (!words.length) return true;
+      const hay = `${e.name} ${e.description} ${e.author} ${e.url} ${e.category}`.toLowerCase();
+      return words.every((w) => hay.includes(w));
     });
   }, [dataset, query, category, callableOnly, localOnly]);
 
@@ -79,7 +105,7 @@ export function DiscoveryView({
     setProbeResult(null);
     const check = validateHttpsUrl(probeUrl, { allowLoopback: true });
     if (!check.ok) {
-      setProbeError(check.error || 'Invalid URL.');
+      setProbeError(check.error || 'Please enter a valid HTTPS link.');
       return;
     }
     setProbeConsentOpen(true);
@@ -112,8 +138,8 @@ export function DiscoveryView({
     } catch (err) {
       const message =
         err instanceof Error
-          ? `${err.message} (Verify HTTPS, JSON syntax, and Access-Control-Allow-Origin headers.)`
-          : 'Failed to fetch external manifest.';
+          ? `${err.message} (Check that the site uses HTTPS and allows browser requests.)`
+          : 'Could not read that website manifest.';
       setProbeError(message);
       onProbeManifestLogged(check.origin, 'error', message);
     } finally {
@@ -121,116 +147,143 @@ export function DiscoveryView({
     }
   };
 
+  const clearFilters = () => {
+    setQuery('');
+    setCategory('All');
+    setCallableOnly(false);
+    setLocalOnly(false);
+  };
+
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900">Agent Discovery</h1>
-        <p className="mt-1 text-sm text-slate-600">
-          Search the official {dataset?.stats.totalSites ?? 218}-site Open Agentic Web registry, compare entries, or
-          probe any public HTTPS <code className="text-xs bg-slate-100 px-1 py-0.5 rounded">agent-manifest.json</code>{' '}
-          with consent.
-        </p>
+    <div className="space-y-6 pb-20 nova-enter">
+      {/* Header */}
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="font-display text-3xl font-bold text-[#0F172A]">Explore AI websites</h1>
+          <p className="mt-1 text-sm text-[#475569]">
+            Browse all {dataset?.stats.totalSites ?? 218} real published sites, save favorites, and select up to 4 to
+            compare side by side.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setProberOpen((v) => !v)}
+          className="inline-flex items-center gap-2 rounded-xl border border-[#CBD2DF] bg-white px-4 py-2 text-xs sm:text-sm font-medium text-[#0F172A] hover:bg-[#F7F8FA] min-h-[40px] whitespace-nowrap"
+        >
+          <Globe className="w-4 h-4 text-[#1D4ED8]" />
+          Check external URL
+          {proberOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+        </button>
       </div>
 
-      {/* Live External Manifest Prober */}
-      <div className="rounded-xl border border-slate-200 bg-white p-5">
-        <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-          <Globe className="w-4 h-4 text-blue-700" />
-          Live external manifest prober (consent required)
-        </div>
-        <p className="mt-1 text-xs text-slate-600">
-          Fetches only the public JSON file with <code className="font-mono">credentials: "omit"</code> — your BYOK API key is never sent.
-        </p>
-        <div className="mt-3 flex flex-col sm:flex-row gap-2">
-          <label htmlFor="probe-url-input" className="sr-only">
-            External agent manifest URL
-          </label>
-          <input
-            id="probe-url-input"
-            type="url"
-            value={probeUrl}
-            onChange={(e) => setProbeUrl(e.target.value)}
-            placeholder="https://partner.example/agent-manifest.json"
-            className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono text-slate-900 focus:border-blue-600 focus:outline-none min-h-[42px]"
-          />
-          <button
-            type="button"
-            disabled={probeLoading}
-            onClick={requestProbe}
-            className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60 min-h-[42px] whitespace-nowrap"
-          >
-            {probeLoading ? 'Fetching…' : 'Probe manifest'}
-          </button>
-        </div>
-
-        {probeConsentOpen && (
-          <div className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
-            <p className="font-semibold">Confirm external request</p>
-            <p className="mt-1 text-xs leading-relaxed">
-              This will send a public unauthenticated GET request from your browser to{' '}
-              <span className="font-mono font-semibold">{validateHttpsUrl(probeUrl, { allowLoopback: true }).origin}</span>{' '}
-              to read its published manifest. No API keys or private data will be sent.
+      {/* Collapsible External Website Checker */}
+      {proberOpen && (
+        <div className="nova-card p-5 space-y-3 nova-enter">
+          <div>
+            <h2 className="text-sm font-semibold text-[#0F172A]">Check any public AI website manifest</h2>
+            <p className="mt-0.5 text-xs text-[#64748B]">
+              Reads only that website&apos;s public JSON file after you confirm. Your AI key is never sent.
             </p>
-            <div className="mt-3 flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={executeProbe}
-                className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 min-h-[36px]"
-              >
-                Allow request
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const origin = validateHttpsUrl(probeUrl, { allowLoopback: true }).origin || probeUrl;
-                  setProbeConsentOpen(false);
-                  onProbeManifestLogged(origin, 'declined', 'Visitor declined manifest probe request.');
-                }}
-                className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 min-h-[36px]"
-              >
-                Decline
-              </button>
-            </div>
           </div>
-        )}
-
-        {probeError && (
-          <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
-            {probeError}
+          <div className="flex flex-col sm:flex-row gap-2">
+            <label htmlFor="probe-url-input" className="sr-only">
+              External agent manifest URL
+            </label>
+            <input
+              id="probe-url-input"
+              type="url"
+              value={probeUrl}
+              onChange={(e) => setProbeUrl(e.target.value)}
+              placeholder="https://partner.example/agent-manifest.json"
+              className="flex-1 rounded-xl border border-[#CBD2DF] px-3.5 py-2.5 text-sm font-mono text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none min-h-[44px]"
+            />
+            <button
+              type="button"
+              disabled={probeLoading}
+              onClick={requestProbe}
+              className="rounded-xl bg-[#0F172A] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#1E293B] disabled:opacity-60 min-h-[44px] whitespace-nowrap"
+            >
+              {probeLoading ? 'Checking…' : 'Check site'}
+            </button>
           </div>
-        )}
 
-        {probeResult && (
-          <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-4 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-semibold text-slate-900">
-                {probeResult.manifest.brand || probeResult.origin} · {probeResult.manifest.networks?.length || 0} network(s)
-              </span>
-              <span className="font-mono text-slate-500 break-all">{probeResult.url}</span>
+          {probeConsentOpen && (
+            <div className="rounded-xl border border-amber-300 bg-[#FFFBEB] p-4 text-sm text-amber-950 space-y-2.5">
+              <p className="font-semibold">Permission required before connecting</p>
+              <p className="text-xs leading-relaxed">
+                Send a public read-only request from your browser to{' '}
+                <span className="font-mono font-semibold">
+                  {validateHttpsUrl(probeUrl, { allowLoopback: true }).origin}
+                </span>
+                ? No API keys or private saved data will be shared.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={executeProbe}
+                  className="rounded-lg bg-[#1D4ED8] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#1E40AF] min-h-[38px]"
+                >
+                  Allow once
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const origin = validateHttpsUrl(probeUrl, { allowLoopback: true }).origin || probeUrl;
+                    setProbeConsentOpen(false);
+                    onProbeManifestLogged(origin, 'declined', 'Visitor declined manifest probe request.');
+                  }}
+                  className="rounded-lg border border-amber-300 bg-white px-3.5 py-2 text-xs font-medium text-[#0F172A] hover:bg-amber-100 min-h-[38px]"
+                >
+                  Cancel
+                </button>
+              </div>
             </div>
-            <div className="space-y-1">
-              {probeResult.findings.map((f) => (
-                <p key={f.id} className="text-xs text-slate-700">
-                  <span
-                    className={`font-mono font-semibold mr-2 ${
-                      f.status === 'PASS' ? 'text-emerald-700' : f.status === 'FAIL' ? 'text-red-700' : 'text-amber-700'
-                    }`}
-                  >
-                    {f.status} {f.code}
-                  </span>
-                  {f.message}
-                </p>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
+          )}
 
-      {/* Filters */}
-      <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
+          {probeError && (
+            <div className="rounded-xl border border-red-200 bg-[#FEF2F2] px-4 py-3 text-xs text-red-800">
+              {probeError}
+            </div>
+          )}
+
+          {probeResult && (
+            <div className="rounded-xl border border-[#E4E7EE] bg-[#F7F8FA] p-4 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-[#0F172A]">
+                  {probeResult.manifest.brand || probeResult.origin} · {probeResult.manifest.networks?.length || 0}{' '}
+                  network(s)
+                </span>
+                <span className="font-mono text-[#64748B] break-all">{probeResult.url}</span>
+              </div>
+              <div className="space-y-1">
+                {probeResult.findings.map((f) => (
+                  <p key={f.id} className="text-xs text-[#334155]">
+                    <span
+                      className={`font-mono font-semibold mr-2 ${
+                        f.status === 'PASS'
+                          ? 'text-[#047857]'
+                          : f.status === 'FAIL'
+                          ? 'text-[#B91C1C]'
+                          : 'text-[#B45309]'
+                      }`}
+                    >
+                      {f.status}
+                    </span>
+                    {f.message}
+                  </p>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Search & Plain-English Filters */}
+      <div className="nova-card p-4 sm:p-5 space-y-4">
         <div className="flex flex-col md:flex-row gap-3">
           <div className="relative flex-1">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2" />
             <label htmlFor="registry-search" className="sr-only">
               Search public registry
             </label>
@@ -239,8 +292,8 @@ export function DiscoveryView({
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search name, description, author, or URL…"
-              className="w-full rounded-lg border border-slate-300 pl-9 pr-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none min-h-[42px]"
+              placeholder="Search by name, topic, author, or website…"
+              className="w-full rounded-xl border border-[#CBD2DF] pl-10 pr-3.5 py-2.5 text-sm text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none min-h-[44px]"
             />
           </div>
           <label htmlFor="registry-category" className="sr-only">
@@ -250,158 +303,162 @@ export function DiscoveryView({
             id="registry-category"
             value={category}
             onChange={(e) => setCategory(e.target.value)}
-            className="rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 bg-white min-h-[42px]"
+            className="rounded-xl border border-[#CBD2DF] pl-3.5 pr-8 py-2.5 text-sm text-[#0F172A] bg-white focus:border-[#1D4ED8] focus:outline-none min-h-[44px]"
           >
             {categories.map((cat) => (
               <option key={cat} value={cat}>
-                {cat === 'All' ? 'All categories' : cat}
+                {cat === 'All' ? 'All topics' : cat}
               </option>
             ))}
           </select>
+
+          <div className="inline-flex rounded-xl border border-[#E4E7EE] bg-[#F1F3F7] p-1 self-start md:self-auto shrink-0">
+            <button
+              type="button"
+              onClick={() => setViewMode('grid')}
+              aria-label="Card view"
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors min-h-[34px] ${
+                viewMode === 'grid' ? 'bg-white text-[#0F172A] shadow-xs' : 'text-[#64748B] hover:text-[#0F172A]'
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+              Cards
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('table')}
+              aria-label="Table view"
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors min-h-[34px] ${
+                viewMode === 'table' ? 'bg-white text-[#0F172A] shadow-xs' : 'text-[#64748B] hover:text-[#0F172A]'
+              }`}
+            >
+              <List className="w-3.5 h-3.5" />
+              Table
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div className="flex flex-wrap items-center gap-4">
-            <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700">
-              <input
-                type="checkbox"
-                checked={callableOnly}
-                onChange={(e) => setCallableOnly(e.target.checked)}
-                className="rounded border-slate-300 text-blue-700"
-              />
-              Peer-callable hints only
-            </label>
-            <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700">
+        <div className="flex flex-wrap items-center justify-between gap-3 text-xs pt-1">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+            <label className="inline-flex items-center gap-2 cursor-pointer text-[#334155]">
               <input
                 type="checkbox"
                 checked={localOnly}
                 onChange={(e) => setLocalOnly(e.target.checked)}
-                className="rounded border-slate-300 text-blue-700"
+                className="rounded border-[#CBD2DF] accent-[#1D4ED8] w-4 h-4"
               />
-              Local/no-key hints only
+              Works without API key (hint)
             </label>
+            <label className="inline-flex items-center gap-2 cursor-pointer text-[#334155]">
+              <input
+                type="checkbox"
+                checked={callableOnly}
+                onChange={(e) => setCallableOnly(e.target.checked)}
+                className="rounded border-[#CBD2DF] accent-[#1D4ED8] w-4 h-4"
+              />
+              Can connect to other AI sites (hint)
+            </label>
+            {(query || category !== 'All' || localOnly || callableOnly) && (
+              <button
+                type="button"
+                onClick={clearFilters}
+                className="font-semibold text-[#1D4ED8] hover:underline"
+              >
+                Reset filters
+              </button>
+            )}
           </div>
-          <span className="text-slate-500 tabular-nums">
-            Showing {filtered.length} of {dataset?.stats.totalSites ?? 0} entries
+          <span className="text-[#64748B] tabular-nums">
+            Showing {filtered.length} of {dataset?.stats.totalSites ?? 0} sites
           </span>
         </div>
       </div>
 
-      {/* Comparison Tray */}
-      {compareEntries.length > 0 && (
-        <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-sm font-semibold text-blue-950">
-              Comparing {compareEntries.length} selected site(s) (max 4)
-            </p>
-            <div className="flex items-center gap-2">
-              {compareEntries.length >= 2 && (
-                <button
-                  type="button"
-                  onClick={() => onSaveComparisonBrief(compareEntries)}
-                  className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 min-h-[36px]"
-                >
-                  Save as research brief
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setSelectedIds([])}
-                className="rounded-lg border border-blue-300 bg-white px-3 py-1.5 text-xs font-medium text-blue-900 hover:bg-blue-100 min-h-[36px]"
-              >
-                Clear
-              </button>
-            </div>
-          </div>
-          <div className="overflow-x-auto rounded-lg border border-blue-200 bg-white">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                <tr>
-                  <th className="px-3 py-2">Site</th>
-                  <th className="px-3 py-2">Category</th>
-                  <th className="px-3 py-2">Author</th>
-                  <th className="px-3 py-2">Peer-callable hint</th>
-                  <th className="px-3 py-2">Local/no-key hint</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {compareEntries.map((entry) => (
-                  <tr key={entry.id}>
-                    <td className="px-3 py-2 font-medium text-slate-900">{entry.name}</td>
-                    <td className="px-3 py-2 text-slate-600">{entry.category}</td>
-                    <td className="px-3 py-2 text-slate-600">{entry.author}</td>
-                    <td className="px-3 py-2 text-slate-700">{entry.callableByPeersHint ? 'Yes (hint)' : 'Not stated'}</td>
-                    <td className="px-3 py-2 text-slate-700">{entry.noKeyOrLocalHint ? 'Yes (hint)' : 'Not stated'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* Registry List */}
+      {/* Results: Empty / Cards / Table */}
       {filtered.length === 0 ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
-          No published sites match your filters. Try clearing the search box or switching to All categories.
+        <div className="nova-card p-12 text-center space-y-3">
+          <p className="text-base font-semibold text-[#0F172A]">No matching sites found</p>
+          <p className="text-sm text-[#64748B]">Try removing a filter or searching a simpler keyword.</p>
+          <button
+            type="button"
+            onClick={clearFilters}
+            className="rounded-xl bg-[#1D4ED8] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1E40AF] min-h-[38px]"
+          >
+            Show all {dataset?.stats.totalSites ?? 218} sites
+          </button>
         </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      ) : viewMode === 'grid' ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filtered.slice(0, 60).map((entry) => {
             const isPinned = pinnedIds.includes(entry.id);
             const isSelected = selectedIds.includes(entry.id);
             return (
-              <div key={entry.id} className="rounded-xl border border-slate-200 bg-white p-4 flex flex-col justify-between gap-3">
+              <div
+                key={entry.id}
+                className={`nova-card nova-card-hover p-5 flex flex-col justify-between gap-4 ${
+                  isSelected ? 'border-[#1D4ED8] ring-2 ring-[#1D4ED8]/15' : ''
+                }`}
+              >
                 <div>
                   <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <h3 className="text-sm font-semibold text-slate-900">{entry.name}</h3>
-                      <p className="mt-0.5 text-xs text-slate-500">
-                        {entry.category} · {entry.author}
-                        {entry.callableByPeersHint ? ' · Peer-callable hint' : ''}
-                        {entry.noKeyOrLocalHint ? ' · Local/no-key hint' : ''}
-                      </p>
-                    </div>
+                    <h3 className="font-display text-base font-semibold text-[#0F172A] leading-snug">{entry.name}</h3>
                     <button
                       type="button"
                       onClick={() => onTogglePin(entry)}
                       aria-label={isPinned ? `Unpin ${entry.name}` : `Pin ${entry.name}`}
-                      className={`shrink-0 rounded-lg border p-2 transition-colors min-h-[36px] min-w-[36px] ${
+                      className={`shrink-0 inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors min-h-[32px] ${
                         isPinned
-                          ? 'border-blue-300 bg-blue-50 text-blue-700'
-                          : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
+                          ? 'border-[#1D4ED8] bg-[#EFF6FF] text-[#1D4ED8]'
+                          : 'border-[#E4E7EE] bg-white text-[#475569] hover:border-[#CBD2DF]'
                       }`}
                     >
-                      <Bookmark className="w-4 h-4" fill={isPinned ? 'currentColor' : 'none'} />
+                      <Bookmark className="w-3.5 h-3.5" fill={isPinned ? 'currentColor' : 'none'} />
+                      {isPinned ? 'Saved' : 'Save'}
                     </button>
                   </div>
-                  <p className="mt-2 text-xs text-slate-600 leading-relaxed line-clamp-3">{entry.description}</p>
+                  <p className="mt-1 text-xs text-[#64748B]">
+                    {entry.category} · {entry.author}
+                  </p>
+                  <p className="mt-2.5 text-sm text-[#475569] leading-relaxed line-clamp-3">{entry.description}</p>
+                  {(entry.noKeyOrLocalHint || entry.callableByPeersHint) && (
+                    <p className="mt-2.5 text-xs text-[#047857] font-medium">
+                      {[
+                        entry.noKeyOrLocalHint ? 'No-key hint' : '',
+                        entry.callableByPeersHint ? 'Peer-ready hint' : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                  )}
                 </div>
 
-                <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="pt-3 border-t border-[#E4E7EE] flex items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-3">
                     <button
                       type="button"
-                      onClick={() => setInspected(entry)}
-                      className="font-medium text-blue-700 hover:underline"
+                      onClick={() => toggleCompare(entry.id)}
+                      className={`inline-flex items-center gap-1 font-semibold transition-colors ${
+                        isSelected ? 'text-[#1D4ED8]' : 'text-[#334155] hover:text-[#1D4ED8]'
+                      }`}
                     >
-                      Details
+                      <GitCompare className="w-3.5 h-3.5" />
+                      {isSelected ? 'Selected' : 'Compare'}
                     </button>
                     <button
                       type="button"
-                      onClick={() => toggleCompare(entry.id)}
-                      className={`font-medium hover:underline ${isSelected ? 'text-slate-900' : 'text-slate-600'}`}
+                      onClick={() => setInspected(entry)}
+                      className="font-medium text-[#475569] hover:text-[#0F172A]"
                     >
-                      {isSelected ? 'Remove compare' : 'Compare'}
+                      Details
                     </button>
                   </div>
                   <a
                     href={entry.url}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900"
+                    className="inline-flex items-center gap-1 font-medium text-[#475569] hover:text-[#0F172A]"
                   >
-                    Open site
+                    Open
                     <ExternalLink className="w-3.5 h-3.5" />
                   </a>
                 </div>
@@ -409,28 +466,261 @@ export function DiscoveryView({
             );
           })}
         </div>
+      ) : (
+        <div className="nova-card overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-[#F7F8FA] border-b border-[#E4E7EE] text-xs font-semibold text-[#475569]">
+                <tr>
+                  <th className="px-5 py-3">Website</th>
+                  <th className="px-4 py-3">Topic</th>
+                  <th className="px-4 py-3">Publisher</th>
+                  <th className="px-4 py-3">No-key</th>
+                  <th className="px-4 py-3">Peer-ready</th>
+                  <th className="px-5 py-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E4E7EE]">
+                {filtered.slice(0, 60).map((entry) => {
+                  const isPinned = pinnedIds.includes(entry.id);
+                  const isSelected = selectedIds.includes(entry.id);
+                  return (
+                    <tr key={entry.id} className="hover:bg-[#F7F8FA] transition-colors">
+                      <td className="px-5 py-3 font-semibold text-[#0F172A] min-w-[200px]">
+                        <button
+                          type="button"
+                          onClick={() => setInspected(entry)}
+                          className="text-left hover:text-[#1D4ED8] hover:underline"
+                        >
+                          {entry.name}
+                        </button>
+                      </td>
+                      <td className="px-4 py-3 text-xs text-[#475569] whitespace-nowrap">{entry.category}</td>
+                      <td className="px-4 py-3 text-xs text-[#475569]">{entry.author}</td>
+                      <td className="px-4 py-3 text-xs whitespace-nowrap">
+                        <span className={entry.noKeyOrLocalHint ? 'text-[#047857] font-medium' : 'text-[#64748B]'}>
+                          {entry.noKeyOrLocalHint ? 'Yes' : 'Not stated'}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-xs whitespace-nowrap">
+                        <span className={entry.callableByPeersHint ? 'text-[#047857] font-medium' : 'text-[#64748B]'}>
+                          {entry.callableByPeersHint ? 'Yes' : 'Not stated'}
+                        </span>
+                      </td>
+                      <td className="px-5 py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-3 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => toggleCompare(entry.id)}
+                            className={`font-semibold ${isSelected ? 'text-[#1D4ED8]' : 'text-[#334155] hover:text-[#1D4ED8]'}`}
+                          >
+                            {isSelected ? 'Remove' : 'Compare'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onTogglePin(entry)}
+                            className={`font-semibold ${isPinned ? 'text-[#1D4ED8]' : 'text-[#334155] hover:text-[#1D4ED8]'}`}
+                          >
+                            {isPinned ? 'Saved' : 'Save'}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
       )}
+
       {filtered.length > 60 && (
-        <p className="text-xs text-slate-500 text-center">
-          Showing the first 60 of {filtered.length} matching sites for smooth mobile scrolling. Narrow your search to see specific entries.
+        <p className="text-xs text-[#64748B] text-center">
+          Showing the first 60 of {filtered.length} matching sites for fast scrolling. Use search or topic filters to
+          narrow further.
         </p>
+      )}
+
+      {/* Sticky Bottom Compare Bar */}
+      {compareEntries.length > 0 && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-2rem)] max-w-2xl nova-enter">
+          <div className="rounded-2xl border border-[#CBD2DF] bg-[#0F172A] px-4 py-3 text-white shadow-2xl flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs sm:text-sm min-w-0">
+              <GitCompare className="w-4 h-4 text-blue-300 shrink-0" />
+              <span className="font-semibold tabular-nums whitespace-nowrap">
+                {compareEntries.length}/4 selected
+              </span>
+              <span className="hidden sm:inline text-slate-300 truncate">
+                {compareEntries.map((e) => e.name).join(' · ')}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setSelectedIds([])}
+                className="rounded-lg border border-slate-600 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 min-h-[34px]"
+              >
+                Clear
+              </button>
+              <button
+                type="button"
+                onClick={() => setCompareOpen(true)}
+                className="rounded-lg bg-[#1D4ED8] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#1E40AF] min-h-[34px] whitespace-nowrap"
+              >
+                Compare now
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Side-by-Side Compare Modal */}
+      {compareOpen && compareEntries.length > 0 && (
+        <div
+          className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="compare-modal-title"
+        >
+          <div className="w-full max-w-4xl rounded-2xl border border-[#CBD2DF] bg-white p-6 space-y-5 max-h-[88vh] overflow-y-auto shadow-2xl nova-enter">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 id="compare-modal-title" className="font-display text-2xl font-bold text-[#0F172A]">
+                  Side-by-side comparison
+                </h2>
+                <p className="text-xs text-[#64748B] mt-0.5">
+                  Comparing {compareEntries.length} real published site(s). Missing details are never invented.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCompareOpen(false)}
+                aria-label="Close comparison"
+                className="rounded-lg p-2 text-[#64748B] hover:bg-[#F1F3F7]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="overflow-x-auto rounded-xl border border-[#E4E7EE]">
+              <table className="w-full text-left text-xs sm:text-sm">
+                <thead className="bg-[#F7F8FA] border-b border-[#E4E7EE]">
+                  <tr>
+                    <th className="px-4 py-3 text-[#475569] font-semibold">Detail</th>
+                    {compareEntries.map((entry) => (
+                      <th key={entry.id} className="px-4 py-3 text-[#0F172A] font-semibold min-w-[160px]">
+                        {entry.name}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E4E7EE]">
+                  <tr>
+                    <td className="px-4 py-3 text-[#64748B] font-medium">Topic</td>
+                    {compareEntries.map((e) => (
+                      <td key={e.id} className="px-4 py-3 text-[#0F172A]">
+                        {e.category}
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <td className="px-4 py-3 text-[#64748B] font-medium">Publisher</td>
+                    {compareEntries.map((e) => (
+                      <td key={e.id} className="px-4 py-3 text-[#0F172A]">
+                        {e.author}
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <td className="px-4 py-3 text-[#64748B] font-medium">No-key / local hint</td>
+                    {compareEntries.map((e) => (
+                      <td
+                        key={e.id}
+                        className={`px-4 py-3 font-medium ${e.noKeyOrLocalHint ? 'text-[#047857]' : 'text-[#64748B]'}`}
+                      >
+                        {e.noKeyOrLocalHint ? 'Yes (stated)' : 'Not stated'}
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <td className="px-4 py-3 text-[#64748B] font-medium">Peer-callable hint</td>
+                    {compareEntries.map((e) => (
+                      <td
+                        key={e.id}
+                        className={`px-4 py-3 font-medium ${e.callableByPeersHint ? 'text-[#047857]' : 'text-[#64748B]'}`}
+                      >
+                        {e.callableByPeersHint ? 'Yes (stated)' : 'Not stated'}
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <td className="px-4 py-3 text-[#64748B] font-medium align-top">Description</td>
+                    {compareEntries.map((e) => (
+                      <td key={e.id} className="px-4 py-3 text-xs text-[#475569] leading-relaxed align-top">
+                        {e.description}
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <td className="px-4 py-3 text-[#64748B] font-medium">Official site</td>
+                    {compareEntries.map((e) => (
+                      <td key={e.id} className="px-4 py-3">
+                        <a
+                          href={e.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-[#1D4ED8] font-medium hover:underline"
+                        >
+                          Visit
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      </td>
+                    ))}
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex flex-wrap justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setCompareOpen(false)}
+                className="rounded-xl border border-[#CBD2DF] bg-white px-4 py-2 text-xs sm:text-sm font-medium text-[#0F172A] hover:bg-[#F7F8FA] min-h-[40px]"
+              >
+                Close
+              </button>
+              {compareEntries.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSaveComparisonBrief(compareEntries);
+                    setCompareOpen(false);
+                  }}
+                  className="rounded-xl bg-[#1D4ED8] px-4 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-[#1E40AF] min-h-[40px]"
+                >
+                  Save as research brief
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Details Modal */}
       {inspected && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-[2px] flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="entry-detail-title"
         >
-          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 space-y-4 max-h-[85vh] overflow-y-auto">
+          <div className="w-full max-w-lg rounded-2xl border border-[#CBD2DF] bg-white p-6 space-y-4 max-h-[85vh] overflow-y-auto shadow-2xl nova-enter">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h2 id="entry-detail-title" className="text-lg font-bold text-slate-900">
+                <h2 id="entry-detail-title" className="font-display text-xl font-bold text-[#0F172A]">
                   {inspected.name}
                 </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <p className="text-xs text-[#64748B] mt-0.5">
                   {inspected.category} · {inspected.author}
                 </p>
               </div>
@@ -438,51 +728,72 @@ export function DiscoveryView({
                 type="button"
                 onClick={() => setInspected(null)}
                 aria-label="Close details"
-                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+                className="rounded-lg p-1.5 text-[#64748B] hover:bg-[#F1F3F7]"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <p className="text-sm text-slate-700 leading-relaxed">{inspected.description}</p>
-            <dl className="grid grid-cols-1 gap-2 rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs">
+            <p className="text-sm text-[#334155] leading-relaxed">{inspected.description}</p>
+            <dl className="grid grid-cols-1 gap-2 rounded-xl bg-[#F7F8FA] border border-[#E4E7EE] p-3.5 text-xs">
               <div>
-                <dt className="text-slate-500">Origin</dt>
-                <dd className="font-mono text-slate-900 break-all">{inspected.origin}</dd>
+                <dt className="text-[#64748B]">Website origin</dt>
+                <dd className="font-mono text-[#0F172A] break-all">{inspected.origin}</dd>
               </div>
               <div>
-                <dt className="text-slate-500">Registry ID</dt>
-                <dd className="font-mono text-slate-900">{inspected.id}</dd>
+                <dt className="text-[#64748B]">Catalog ID</dt>
+                <dd className="font-mono text-[#0F172A]">{inspected.id}</dd>
+              </div>
+              <div>
+                <dt className="text-[#64748B]">No-key / local hint</dt>
+                <dd className="text-[#0F172A] font-medium">
+                  {inspected.noKeyOrLocalHint ? 'Yes (stated in listing)' : 'Not stated'}
+                </dd>
               </div>
               {inspected.networkUrl && (
                 <div>
-                  <dt className="text-slate-500">Listed Network URL</dt>
-                  <dd className="font-mono text-blue-700 break-all">{inspected.networkUrl}</dd>
+                  <dt className="text-[#64748B]">Listed network URL</dt>
+                  <dd className="font-mono text-[#1D4ED8] break-all">{inspected.networkUrl}</dd>
                 </div>
               )}
             </dl>
-            <p className="text-xs text-slate-500">
-              Source: official <span className="font-mono">docs/agentic_websites.md</span> (commit{' '}
-              <span className="font-mono">59efd72</span>). Listing metadata does not guarantee live uptime or conformance.
+            <p className="text-xs text-[#64748B]">
+              Source: official catalog snapshot (<span className="font-mono">59efd72</span>). Listing details do not
+              guarantee live uptime.
             </p>
             <div className="flex flex-wrap gap-2 justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = inspected;
+                  setInspected(null);
+                  onRunPrompt(`Inspect ${target.name} (${target.id}) using grounded registry data.`);
+                }}
+                className="rounded-xl border border-[#CBD2DF] bg-white px-3.5 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F7F8FA] min-h-[38px]"
+              >
+                Ask AI agents
+              </button>
               {inspected.networkUrl && (
                 <button
                   type="button"
                   onClick={() => {
-                    const guessedManifest = new URL('agent-manifest.json', inspected.url.endsWith('/') ? inspected.url : inspected.url + '/').href;
+                    const guessedManifest = new URL(
+                      'agent-manifest.json',
+                      inspected.url.endsWith('/') ? inspected.url : inspected.url + '/'
+                    ).href;
                     setProbeUrl(guessedManifest);
+                    setProberOpen(true);
                     setInspected(null);
                   }}
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 min-h-[38px]"
+                  className="rounded-xl border border-[#CBD2DF] bg-white px-3.5 py-2 text-xs font-medium text-[#0F172A] hover:bg-[#F7F8FA] min-h-[38px]"
                 >
-                  Load into prober
+                  Check live manifest
                 </button>
               )}
               <a
                 href={inspected.url}
                 target="_blank"
                 rel="noreferrer"
-                className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800 min-h-[38px] inline-flex items-center gap-1"
+                className="rounded-xl bg-[#1D4ED8] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1E40AF] min-h-[38px] inline-flex items-center gap-1"
               >
                 Visit website
                 <ExternalLink className="w-3.5 h-3.5" />

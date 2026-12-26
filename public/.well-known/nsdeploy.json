@@ -3,10 +3,10 @@
   "exports": [
     {
       "network": "nova",
-      "front_man": "nova_coordinator",
+      "front_man": "coordinator",
       "aliases": [
         "nova",
-        "nova_coordinator"
+        "coordinator"
       ],
       "url": "nova"
     }

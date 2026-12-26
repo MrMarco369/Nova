@@ -40,107 +40,47 @@ export function buildPrecheck(
       details: Record<string, string>;
     }
   | null {
-  if (action === 'save_research_brief') {
+  if (action === 'save_report') {
     const title = typeof args.title === 'string' ? args.title.trim() : '';
+    const summary = typeof args.summary === 'string' ? args.summary.trim() : '';
     const cited = Array.isArray(args.citedIds) ? args.citedIds : [];
-    if (!title || cited.length === 0) {
-      return { refusal: 'Saving a brief requires a non-empty title and at least one cited registry ID.' };
+    if (!title || !summary || cited.length === 0) {
+      return { refusal: 'Saving a report requires a non-empty title, summary, and at least one cited registry ID.' };
     }
     return {
-      title: 'Save research brief?',
-      sentence: `This will write "${title.slice(0, 80)}" to browser localStorage on this origin.`,
-      confirm: 'Approve write',
-      decline: 'Decline',
+      title: 'Approve saving this report?',
+      sentence: `Review the complete report "${title.slice(0, 80)}" before saving to browser storage.`,
+      confirm: 'Approve and save',
+      decline: "Don't save",
       details: {
         Action: action,
-        Effect: 'write (reversible)',
+        Effect: 'write (requires approval)',
         Destination: 'localStorage (nova_workspace_v1)',
         'Cited entries': String(cited.length),
         'Workspace version': `v${workspace.version}`,
       },
     };
   }
-  if (action === 'update_brief_note') {
-    const target = workspace.briefs.find((b) => b.id === args.briefId);
-    if (!target) {
-      return { refusal: `Brief "${String(args.briefId || '')}" was not found.` };
-    }
-    return {
-      title: 'Update brief analyst note?',
-      sentence: `This will update the note on "${target.title}" in browser localStorage.`,
-      confirm: 'Approve write',
-      decline: 'Decline',
-      details: {
-        Action: action,
-        Effect: 'write (reversible)',
-        Destination: 'localStorage (nova_workspace_v1)',
-        'Brief title': target.title,
-        'Workspace version': `v${workspace.version}`,
-      },
-    };
-  }
-  if (action === 'pin_registry_entry') {
-    const identifier = typeof args.identifier === 'string' ? args.identifier.trim() : '';
-    if (!identifier || typeof args.pinned !== 'boolean') {
-      return { refusal: 'Pin action requires a non-empty identifier and boolean pinned flag.' };
-    }
-    return {
-      title: args.pinned ? 'Pin registry site?' : 'Unpin registry site?',
-      sentence: `This will ${args.pinned ? 'add' : 'remove'} "${identifier}" ${args.pinned ? 'to' : 'from'} your local shortlist.`,
-      confirm: 'Approve write',
-      decline: 'Decline',
-      details: {
-        Action: action,
-        Effect: 'write (reversible)',
-        Destination: 'localStorage (nova_workspace_v1)',
-        Target: identifier,
-        'Workspace version': `v${workspace.version}`,
-      },
-    };
-  }
-  if (action === 'remove_research_brief') {
+  if (action === 'delete_report') {
     const expected = args.expectedVersion;
     if (typeof expected === 'number' && expected !== workspace.version) {
-      return { refusal: `Workspace changed (expected v${expected}, current v${workspace.version}). Reload briefs first.` };
+      return { refusal: `Saved reports changed (expected v${expected}, current v${workspace.version}). Reload before deleting.` };
     }
-    const target = workspace.briefs.find((b) => b.id === args.briefId);
+    const target = workspace.briefs.find((b) => b.id === args.reportId);
     if (!target) {
-      return { refusal: `Brief "${String(args.briefId || '')}" was not found.` };
+      return { refusal: `Saved report "${String(args.reportId || '')}" was not found.` };
     }
     return {
-      title: 'Delete saved research brief?',
-      sentence: `This permanently deletes "${target.title}" from local browser storage. This action cannot be undone.`,
-      confirm: 'Delete brief',
-      decline: 'Keep brief',
+      title: 'Delete saved report?',
+      sentence: `This permanently deletes "${target.title}" from local browser storage. This cannot be undone.`,
+      confirm: 'Delete report',
+      decline: 'Keep report',
       details: {
         Action: action,
         Effect: 'irreversible',
         Destination: 'localStorage (nova_workspace_v1)',
-        'Brief title': target.title,
-        Citations: `${target.citations.length} registry entry(ies)`,
-        'Workspace version': `v${workspace.version}`,
-      },
-    };
-  }
-  if (action === 'clear_saved_briefs') {
-    const expected = args.expectedVersion;
-    if (typeof expected === 'number' && expected !== workspace.version) {
-      return { refusal: `Workspace changed (expected v${expected}, current v${workspace.version}). Reload briefs first.` };
-    }
-    if (workspace.briefs.length === 0) {
-      return { refusal: 'There are no saved research briefs to clear.' };
-    }
-    return {
-      title: 'Clear all saved research briefs?',
-      sentence: `This permanently deletes all ${workspace.briefs.length} saved research brief(s). Pinned registry sites will remain.`,
-      confirm: 'Clear all briefs',
-      decline: 'Keep briefs',
-      details: {
-        Action: action,
-        Effect: 'irreversible',
-        Destination: 'localStorage (nova_workspace_v1)',
-        'Briefs to delete': String(workspace.briefs.length),
-        'Pinned sites kept': String(workspace.pinnedIds.length),
+        'Report title': target.title,
+        Citations: `${target.citations.length} source(s)`,
         'Workspace version': `v${workspace.version}`,
       },
     };
