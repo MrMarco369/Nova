@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { ArrowRight, Bookmark, Download, ExternalLink, FileText, Trash2 } from 'lucide-react';
 import type { ExecutionEvent, RegistryDataset, RegistryEntry, ScreenId, WorkspaceState } from '../lib/types';
 import { briefToMarkdown, downloadTextFile } from '../lib/formatters';
+import { safeExternalUrl } from '../lib/validators';
 
 interface DashboardViewProps {
   dataset: RegistryDataset | null;
@@ -153,9 +154,9 @@ export function DashboardView({
                     Ask AI agents
                   </button>
                   <a
-                    href={entry.url}
+                    href={safeExternalUrl(entry.url)}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 text-[#475569] hover:text-[#0F172A]"
                   >
                     Visit

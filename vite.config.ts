@@ -15,14 +15,19 @@ export default defineConfig(() => {
           const corsPaths = new Set([
             '/agent-manifest.json',
             '/nova.network.json',
+            '/nova.hocon',
             '/links.json',
             '/agent-mcp.json',
             '/.well-known/nsdeploy.json',
             '/.well-known/nsdeploy-agent.json',
+            '/bridge/agent-manifest.json',
             '/data/agentic_registry.json',
           ]);
           server.middlewares.use((req, res, next) => {
             const urlPath = (req.url || '').split('?')[0];
+            res.setHeader('X-Content-Type-Options', 'nosniff');
+            res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+            res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
             if (corsPaths.has(urlPath)) {
               res.setHeader('Access-Control-Allow-Origin', '*');
             }

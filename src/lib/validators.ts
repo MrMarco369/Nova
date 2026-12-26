@@ -37,9 +37,16 @@ export const ACTION_CATALOG: ActionCatalogItem[] = [
 
 const SECRET_PATTERNS: Array<{ label: string; regex: RegExp }> = [
   { label: 'OpenAI/OpenRouter style key (sk-...)', regex: /\bsk-(?:or-v1-|proj-)?[A-Za-z0-9_-]{16,}\b/g },
-  { label: 'Google API key (AIza...)', regex: /\bAIza[0-9A-Za-z_-]{20,}\b/g },
-  { label: 'GitHub token (ghp_/github_pat_)', regex: /\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g },
   { label: 'Anthropic key (sk-ant-...)', regex: /\bsk-ant-[A-Za-z0-9_-]{16,}\b/g },
+  { label: 'Google API key (AIza...)', regex: /\bAIza[0-9A-Za-z_-]{20,}\b/g },
+  { label: 'Google/Vertex token (AQ....)', regex: /\bAQ\.[0-9A-Za-z_-]{16,}\b/g },
+  { label: 'GitHub token (ghp_/github_pat_)', regex: /\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g },
+  { label: 'Groq API key (gsk_...)', regex: /\bgsk_[A-Za-z0-9_-]{16,}\b/g },
+  { label: 'NVIDIA API key (nvapi-...)', regex: /\bnvapi-[A-Za-z0-9_-]{16,}\b/g },
+  { label: 'Hugging Face token (hf_...)', regex: /\bhf_[A-Za-z0-9]{20,}\b/g },
+  { label: 'Perplexity API key (pplx-...)', regex: /\bpplx-[A-Za-z0-9]{20,}\b/g },
+  { label: 'xAI API key (xai-...)', regex: /\bxai-[A-Za-z0-9_-]{20,}\b/g },
+  { label: 'AWS access key ID (AKIA...)', regex: /\bAKIA[0-9A-Z]{16}\b/g },
   { label: 'Bearer token header value', regex: /Bearer\s+[A-Za-z0-9._-]{20,}/gi },
 ];
 
@@ -89,6 +96,22 @@ export function validateHttpsUrl(
   return { ok: false, error: 'Production Open Agentic Web endpoints must use HTTPS.' };
 }
 
+export function safeExternalUrl(rawUrl: string | undefined | null): string | undefined {
+  if (typeof rawUrl !== 'string') return undefined;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password) return undefined;
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.href;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function classifyActionEffect(actionName: string): ActionEffect {
   const found = ACTION_CATALOG.find((item) => item.name === actionName);
   return found ? found.effect : 'irreversible';
@@ -101,7 +124,11 @@ export function isOriginAllowed(
 ): { allowed: boolean; reason: string } {
   let normalizedOrigin = '';
   try {
-    normalizedOrigin = new URL(origin).origin;
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return { allowed: false, reason: 'Only http/https origins are allowed.' };
+    }
+    normalizedOrigin = parsed.origin;
   } catch {
     return { allowed: false, reason: 'Invalid origin URL.' };
   }

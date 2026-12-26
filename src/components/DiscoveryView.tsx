@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AgentManifest, RegistryDataset, RegistryEntry } from '../lib/types';
-import { validateHttpsUrl, validateManifest } from '../lib/validators';
+import { safeExternalUrl, validateHttpsUrl, validateManifest } from '../lib/validators';
 
 interface DiscoveryViewProps {
   dataset: RegistryDataset | null;
@@ -57,6 +57,7 @@ export function DiscoveryView({
   // Live external manifest prober state (explicit consent before contact)
   const [probeUrl, setProbeUrl] = useState('https://montbaga.github.io/agent-customs/agent-manifest.json');
   const [probeConsentOpen, setProbeConsentOpen] = useState(false);
+  const [approvedProbe, setApprovedProbe] = useState<{ url: string; origin: string } | null>(null);
   const [probeLoading, setProbeLoading] = useState(false);
   const [probeError, setProbeError] = useState<string | null>(null);
   const [probeResult, setProbeResult] = useState<{
@@ -103,30 +104,47 @@ export function DiscoveryView({
   const requestProbe = () => {
     setProbeError(null);
     setProbeResult(null);
-    const check = validateHttpsUrl(probeUrl, { allowLoopback: true });
-    if (!check.ok) {
+    const check = validateHttpsUrl(probeUrl, { allowLoopback: false });
+    if (!check.ok || !check.normalized || !check.origin) {
+      setProbeConsentOpen(false);
+      setApprovedProbe(null);
       setProbeError(check.error || 'Please enter a valid HTTPS link.');
       return;
     }
+    setApprovedProbe({ url: check.normalized, origin: check.origin });
     setProbeConsentOpen(true);
   };
 
   const executeProbe = async () => {
+    const target = approvedProbe;
     setProbeConsentOpen(false);
-    const check = validateHttpsUrl(probeUrl, { allowLoopback: true });
-    if (!check.ok || !check.normalized || !check.origin) return;
+    setApprovedProbe(null);
+    if (!target) return;
+
+    const check = validateHttpsUrl(target.url, { allowLoopback: false });
+    if (!check.ok || !check.normalized || !check.origin || check.origin !== target.origin) {
+      setProbeError('Approved URL is no longer valid. Please re-check and approve again.');
+      return;
+    }
 
     setProbeLoading(true);
     setProbeError(null);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 10000);
     try {
       const response = await fetch(check.normalized, {
         method: 'GET',
         credentials: 'omit',
+        signal: controller.signal,
       });
       if (!response.ok) {
         throw new Error(`HTTP ${response.status} from ${check.origin}.`);
       }
-      const json = (await response.json()) as AgentManifest;
+      const rawText = await response.text();
+      if (rawText.length > 1024 * 1024) {
+        throw new Error('Manifest response exceeded the 1 MB safety limit.');
+      }
+      const json = JSON.parse(rawText) as AgentManifest;
       const findings = validateManifest(json);
       setProbeResult({
         origin: check.origin,
@@ -137,12 +155,15 @@ export function DiscoveryView({
       onProbeManifestLogged(check.origin, 'succeeded', `Fetched and validated ${check.normalized}`);
     } catch (err) {
       const message =
-        err instanceof Error
-          ? `${err.message} (Check that the site uses HTTPS and allows browser requests.)`
-          : 'Could not read that website manifest.';
+        err instanceof Error && err.name === 'AbortError'
+          ? `Request to ${check.origin} timed out after 10 seconds.`
+          : err instanceof Error
+            ? `${err.message} (Check that the site uses HTTPS and allows browser requests.)`
+            : 'Could not read that website manifest.';
       setProbeError(message);
       onProbeManifestLogged(check.origin, 'error', message);
     } finally {
+      window.clearTimeout(timer);
       setProbeLoading(false);
     }
   };
@@ -194,7 +215,11 @@ export function DiscoveryView({
               id="probe-url-input"
               type="url"
               value={probeUrl}
-              onChange={(e) => setProbeUrl(e.target.value)}
+              onChange={(e) => {
+                setProbeUrl(e.target.value);
+                setProbeConsentOpen(false);
+                setApprovedProbe(null);
+              }}
               placeholder="https://partner.example/agent-manifest.json"
               className="flex-1 rounded-xl border border-[#CBD2DF] px-3.5 py-2.5 text-sm font-mono text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none min-h-[44px]"
             />
@@ -208,15 +233,13 @@ export function DiscoveryView({
             </button>
           </div>
 
-          {probeConsentOpen && (
+          {probeConsentOpen && approvedProbe && (
             <div className="rounded-xl border border-amber-300 bg-[#FFFBEB] p-4 text-sm text-amber-950 space-y-2.5">
               <p className="font-semibold">Permission required before connecting</p>
               <p className="text-xs leading-relaxed">
                 Send a public read-only request from your browser to{' '}
-                <span className="font-mono font-semibold">
-                  {validateHttpsUrl(probeUrl, { allowLoopback: true }).origin}
-                </span>
-                ? No API keys or private saved data will be shared.
+                <span className="font-mono font-semibold break-all">{approvedProbe.url}</span>? No API keys or private
+                saved data will be shared.
               </p>
               <div className="flex flex-wrap gap-2">
                 <button
@@ -229,8 +252,9 @@ export function DiscoveryView({
                 <button
                   type="button"
                   onClick={() => {
-                    const origin = validateHttpsUrl(probeUrl, { allowLoopback: true }).origin || probeUrl;
+                    const origin = approvedProbe.origin;
                     setProbeConsentOpen(false);
+                    setApprovedProbe(null);
                     onProbeManifestLogged(origin, 'declined', 'Visitor declined manifest probe request.');
                   }}
                   className="rounded-lg border border-amber-300 bg-white px-3.5 py-2 text-xs font-medium text-[#0F172A] hover:bg-amber-100 min-h-[38px]"
@@ -453,9 +477,9 @@ export function DiscoveryView({
                     </button>
                   </div>
                   <a
-                    href={entry.url}
+                    href={safeExternalUrl(entry.url)}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 font-medium text-[#475569] hover:text-[#0F172A]"
                   >
                     Open
@@ -666,9 +690,9 @@ export function DiscoveryView({
                     {compareEntries.map((e) => (
                       <td key={e.id} className="px-4 py-3">
                         <a
-                          href={e.url}
+                          href={safeExternalUrl(e.url)}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 text-[#1D4ED8] font-medium hover:underline"
                         >
                           Visit
@@ -776,13 +800,21 @@ export function DiscoveryView({
                 <button
                   type="button"
                   onClick={() => {
-                    const guessedManifest = new URL(
-                      'agent-manifest.json',
-                      inspected.url.endsWith('/') ? inspected.url : inspected.url + '/'
-                    ).href;
-                    setProbeUrl(guessedManifest);
-                    setProberOpen(true);
-                    setInspected(null);
+                    try {
+                      const base = safeExternalUrl(inspected.url);
+                      if (!base) throw new Error('Invalid URL');
+                      const guessedManifest = new URL(
+                        'agent-manifest.json',
+                        base.endsWith('/') ? base : `${base}/`
+                      ).href;
+                      setProbeUrl(guessedManifest);
+                      setProbeConsentOpen(false);
+                      setApprovedProbe(null);
+                      setProberOpen(true);
+                      setInspected(null);
+                    } catch {
+                      setProbeError('Could not build a valid manifest URL for this entry.');
+                    }
                   }}
                   className="rounded-xl border border-[#CBD2DF] bg-white px-3.5 py-2 text-xs font-medium text-[#0F172A] hover:bg-[#F7F8FA] min-h-[38px]"
                 >
@@ -790,9 +822,9 @@ export function DiscoveryView({
                 </button>
               )}
               <a
-                href={inspected.url}
+                href={safeExternalUrl(inspected.url)}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="rounded-xl bg-[#1D4ED8] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1E40AF] min-h-[38px] inline-flex items-center gap-1"
               >
                 Visit website

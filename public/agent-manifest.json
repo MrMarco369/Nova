@@ -5,7 +5,7 @@
       "name": "nova",
       "front_man": "coordinator",
       "hocon": "./nova.network.json",
-      "description": "Tell Nova the job you need done. It finds agent-ready websites from the official 218-site registry, checks verified partner sites after your permission, and gives you a short report with proof.",
+      "description": "For small business owners and freelancers: tell Nova the job you need done. It finds agent-ready websites from the official 218-site registry, checks verified partner sites after your permission showing the partner address and full request, and gives you a short report with proof.",
       "tags": [
         "agentified-website",
         "open-agentic-web",

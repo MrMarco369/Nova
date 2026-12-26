@@ -24,7 +24,7 @@ import type {
   ScreenId,
   WorkspaceState,
 } from './lib/types';
-import { redactSecrets } from './lib/validators';
+import { redactSecrets, safeExternalUrl } from './lib/validators';
 import { briefToMarkdown, downloadTextFile } from './lib/formatters';
 import { NovaLogo } from './components/NovaLogo';
 import { Toast, type ToastMessage } from './components/Toast';
@@ -55,7 +55,7 @@ const PRIMARY_NAV: Array<{ id: ScreenId; label: string }> = [
 const MORE_NAV: Array<{ id: ScreenId; label: string; hint: string; icon: typeof KeyRound }> = [
   { id: 'settings', label: 'AI Model Key', hint: 'Add or remove your API key', icon: KeyRound },
   { id: 'connections', label: 'Partner Links', hint: 'Two verified external sites', icon: Link2 },
-  { id: 'explorer', label: 'Network Map', hint: '5-agent visual diagram', icon: Network },
+  { id: 'explorer', label: 'Network Map', hint: '4-agent visual diagram', icon: Network },
   { id: 'manifest', label: 'Manifest Inspector', hint: 'Live published JSON check', icon: FileJson },
   { id: 'consent', label: 'Permissions', hint: 'Approval rules & session log', icon: ShieldCheck },
   { id: 'history', label: 'Activity Log', hint: 'Exportable session history', icon: Activity },
@@ -68,10 +68,34 @@ function readWorkspace(): WorkspaceState {
     const raw = localStorage.getItem(WORKSPACE_KEY);
     if (!raw) return { version: 1, pinnedIds: [], briefs: [], updatedAt: null };
     const p = JSON.parse(raw);
+    if (!p || typeof p !== 'object') return { version: 1, pinnedIds: [], briefs: [], updatedAt: null };
+    const briefs = Array.isArray(p.briefs)
+      ? p.briefs
+          .filter(
+            (b: unknown): b is WorkspaceState['briefs'][number] =>
+              Boolean(b) &&
+              typeof b === 'object' &&
+              !Array.isArray(b) &&
+              typeof (b as { id?: unknown }).id === 'string' &&
+              typeof (b as { title?: unknown }).title === 'string' &&
+              typeof (b as { summary?: unknown }).summary === 'string' &&
+              Array.isArray((b as { citations?: unknown }).citations)
+          )
+          .map((b: WorkspaceState['briefs'][number]) => ({
+            ...b,
+            citations: b.citations.filter(
+              (c) =>
+                Boolean(c) &&
+                typeof c.id === 'string' &&
+                typeof c.name === 'string' &&
+                Boolean(safeExternalUrl(c.url))
+            ),
+          }))
+      : [];
     return {
       version: Number.isInteger(p.version) ? p.version : 1,
-      pinnedIds: Array.isArray(p.pinnedIds) ? p.pinnedIds : [],
-      briefs: Array.isArray(p.briefs) ? p.briefs : [],
+      pinnedIds: Array.isArray(p.pinnedIds) ? p.pinnedIds.filter((x: unknown): x is string => typeof x === 'string') : [],
+      briefs,
       updatedAt: typeof p.updatedAt === 'string' ? p.updatedAt : null,
     };
   } catch {
@@ -109,7 +133,15 @@ function readHistory(): ExecutionEvent[] {
   try {
     const raw = localStorage.getItem(HISTORY_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (e): e is ExecutionEvent =>
+        Boolean(e) &&
+        typeof e === 'object' &&
+        typeof e.id === 'string' &&
+        typeof e.action === 'string' &&
+        typeof e.detail === 'string'
+    );
   } catch {
     return [];
   }
@@ -131,6 +163,7 @@ export default function App() {
   const [events, setEvents] = useState<ExecutionEvent[]>(() => readHistory());
   const [consents, setConsents] = useState<ConsentRecord[]>([]);
   const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
+  const [settingsReloadNonce, setSettingsReloadNonce] = useState(0);
   const [deleteBriefId, setDeleteBriefId] = useState<string | null>(null);
   const [storageError, setStorageError] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -167,6 +200,8 @@ export default function App() {
   const logConsent = useCallback((rec: Omit<ConsentRecord, 'id' | 'timestamp'>) => {
     const entry: ConsentRecord = {
       ...rec,
+      partnerLabel: redactSecrets(rec.partnerLabel),
+      requestPreview: redactSecrets(rec.requestPreview),
       id: `con_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       timestamp: new Date().toISOString(),
     };
@@ -285,8 +320,12 @@ export default function App() {
   const handleSaveComparisonBrief = useCallback(
     (entries: RegistryEntry[]) => {
       const current = readWorkspace();
+      const id =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? `brief_${crypto.randomUUID()}`
+          : `brief_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       const brief = {
-        id: `brief_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        id,
         title: `Comparison: ${entries.map((e) => e.name).slice(0, 3).join(' vs ')}`,
         summary: entries
           .map(
@@ -611,8 +650,8 @@ export default function App() {
             <div>
               <h1 className="font-display text-3xl font-bold text-[#0F172A]">AI Workspace</h1>
               <p className="mt-1 text-sm text-[#475569]">
-                Chat with Project Nova&apos;s 5 specialized agents. Every save, delete, or external request waits for
-                your approval.
+                For small business owners and freelancers: chat with Project Nova&apos;s 4 agents. Every save, delete,
+                or external request shows the full text and waits for your approval.
               </p>
             </div>
             <button
@@ -648,6 +687,7 @@ export default function App() {
           <RuntimePanel
             workspace={workspace}
             pendingPrompt={pendingPrompt}
+            reloadNonce={settingsReloadNonce}
             onPendingPromptConsumed={() => setPendingPrompt(null)}
             onLogEvent={logEvent}
             onLogConsent={logConsent}
@@ -810,14 +850,26 @@ export default function App() {
             manifest={manifest}
             runtimeState={runtimeState}
             onOpenWorkspace={() => navigate('workspace')}
+            onSettingsSaved={({ origin, model }) => {
+              setSettingsReloadNonce((n) => n + 1);
+              showToast(`Connected settings saved for ${origin} (${model})`, 'success');
+              logEvent({
+                kind: 'runtime',
+                action: 'save_ai_endpoint',
+                origin,
+                outcome: 'succeeded',
+                detail: `Saved custom OpenAI-compatible endpoint ${origin} with model "${model}" in browser storage (key never logged).`,
+              });
+            }}
             onProfilesCleared={(count) => {
-              showToast(`Removed ${count} stored key preference(s)`, 'info');
+              setSettingsReloadNonce((n) => n + 1);
+              showToast(`Removed ${count} stored key item(s)`, 'info');
               logEvent({
                 kind: 'security',
                 action: 'delete_byok_profiles',
                 origin: window.location.origin,
                 outcome: 'succeeded',
-                detail: `Visitor removed ${count} stored runtime/BYOK preference key(s).`,
+                detail: `Visitor removed ${count} stored runtime/BYOK key item(s).`,
               });
             }}
           />

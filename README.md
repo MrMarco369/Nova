@@ -1,6 +1,6 @@
-# Project Nova — Multi-Agent Research for the Open Agentic Web
+# Project Nova — Find & Check AI Websites for Small Business Owners and Freelancers
 
-Project Nova helps product teams, founders, and researchers discover, compare, and verify Open Agentic Web services without exposing API keys or trusting unverified agent claims.
+Project Nova helps small business owners and freelancers find agent-ready websites from the official 218-site registry, check verified partner sites after approving the full request, and write short reports with proof.
 
 Built against **Open Agentic Web MVP Profile 0.3 (18 November 2026)** from [`cognizant-ai-labs/agentic-web`](https://github.com/cognizant-ai-labs/agentic-web) (pinned commit `59efd7299d35fc4b49153d3c8436178a2c523254`).
 
@@ -9,7 +9,7 @@ Built against **Open Agentic Web MVP Profile 0.3 (18 November 2026)** from [`cog
 
 ## What Makes Project Nova Useful (Phase 1 Foundation)
 1. **4 Focused Agents:** `coordinator` (front man), `finder` (registry search), `checker` (partner site checks with permission), and `reporter` (cited reports only) operating over the real 218-site public registry (`2026-12-21T02:14:47Z`).
-2. **Full-Text Peer Consent:** Before contacting either verified external partner (`Agent Customs` or `RungLab Trust Peer`), an app-level dialog displays the exact destination origin and the **complete, untruncated outgoing request**.
+2. **Full-Text Peer Consent:** Without modifying `public/runtime/`, Project Nova overrides `engine.onConsent` in `RuntimePanel.tsx` (replacing the runtime's default 140-character preview card) to display the exact destination address and the **complete, untruncated `requestText`** before contacting `Agent Customs` or `RungLab Trust Peer`.
 3. **Unmodified Official Runtime & Strict Approvals:** `public/runtime/runner.js` (and the entire `public/runtime/` folder) is **100% unmodified** from upstream commit `59efd7299d35fc4b49153d3c8436178a2c523254`. Saving (`save_report`) enforces its own full-content approval inside `public/site-actions.js` (deduplicated to save strictly once; blocked from cross-origin/bridge callers). Deleting (`delete_report`) is confirmed **once** by the official runtime's `confirmWebsiteActions` dialog.
 
 ## Worked Real Example (Zero Invented Metrics)

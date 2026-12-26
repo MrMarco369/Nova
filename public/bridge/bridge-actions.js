@@ -52,7 +52,12 @@ function validateBridgeArgs(schema, args) {
       continue;
     }
     const rule = props[key];
-    if (rule.type === "string" && typeof val !== "string") return { ok: false, reason: `${key} must be a string.` };
+    if (rule.type === "string") {
+      if (typeof val !== "string") return { ok: false, reason: `${key} must be a string.` };
+      if (Number.isFinite(rule.maxLength) && val.length > rule.maxLength) {
+        return { ok: false, reason: `${key} must be at most ${rule.maxLength} character(s).` };
+      }
+    }
     if (rule.type === "boolean" && typeof val !== "boolean") return { ok: false, reason: `${key} must be a boolean.` };
     if (rule.type === "integer") {
       if (typeof val !== "number" || !Number.isInteger(val)) return { ok: false, reason: `${key} must be an integer.` };
@@ -63,12 +68,30 @@ function validateBridgeArgs(schema, args) {
       if (!Array.isArray(val)) return { ok: false, reason: `${key} must be an array.` };
       if (Number.isFinite(rule.minItems) && val.length < rule.minItems) return { ok: false, reason: `${key} requires at least ${rule.minItems} items.` };
       if (Number.isFinite(rule.maxItems) && val.length > rule.maxItems) return { ok: false, reason: `${key} allows at most ${rule.maxItems} items.` };
-      if (rule.items?.type === "string" && val.some((item) => typeof item !== "string" || !item.trim())) {
-        return { ok: false, reason: `${key} items must be non-empty strings.` };
+      if (rule.items?.type === "string") {
+        const maxLen = Number.isFinite(rule.items.maxLength) ? rule.items.maxLength : 300;
+        if (val.some((item) => typeof item !== "string" || !item.trim() || item.length > maxLen)) {
+          return { ok: false, reason: `${key} items must be non-empty strings of at most ${maxLen} characters.` };
+        }
       }
     }
   }
   return { ok: true, value: input };
+}
+
+function projectPublicEntry(e) {
+  return {
+    id: e.id,
+    name: e.name,
+    url: e.url,
+    origin: e.origin,
+    author: e.author,
+    category: e.category,
+    description: e.description,
+    callableByPeersHint: e.callableByPeersHint,
+    noKeyOrLocalHint: e.noKeyOrLocalHint,
+    networkUrl: e.networkUrl,
+  };
 }
 
 function registerValidated(actions, def) {
@@ -94,8 +117,8 @@ export function registerActions(actions) {
     inputSchema: {
       type: "object",
       properties: {
-        query: { type: "string" },
-        category: { type: "string" },
+        query: { type: "string", maxLength: 200 },
+        category: { type: "string", maxLength: 100 },
         noKeyOnly: { type: "boolean" },
         peerCallableOnly: { type: "boolean" },
         limit: { type: "integer", minimum: 1, maximum: 20 },
@@ -118,7 +141,7 @@ export function registerActions(actions) {
         matches = matches.filter((e) => e.callableByPeersHint === true);
       }
       if (query) {
-        const words = query.split(/\s+/).filter(Boolean);
+        const words = query.split(/\s+/).filter(Boolean).slice(0, 20);
         matches = matches.filter((e) => {
           const hay = `${e.name} ${e.description} ${e.url} ${e.category}`.toLowerCase();
           return words.every((w) => hay.includes(w));
@@ -128,7 +151,7 @@ export function registerActions(actions) {
         ok: true,
         source: registry.source,
         totalMatched: matches.length,
-        entries: matches.slice(0, limit),
+        entries: matches.slice(0, limit).map(projectPublicEntry),
       };
     },
   });
@@ -147,7 +170,7 @@ export function registerActions(actions) {
           type: "array",
           minItems: 2,
           maxItems: 3,
-          items: { type: "string" },
+          items: { type: "string", maxLength: 300 },
         },
       },
       required: ["identifiers"],
@@ -164,7 +187,7 @@ export function registerActions(actions) {
           missing.push(rawId);
         } else if (!seen.has(found.id)) {
           seen.add(found.id);
-          matched.push(found);
+          matched.push(projectPublicEntry(found));
         }
       }
       if (matched.length < 2) {

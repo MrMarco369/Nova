@@ -1,4 +1,5 @@
 import type { ResearchBrief } from './types';
+import { safeExternalUrl } from './validators';
 
 export function briefToMarkdown(brief: ResearchBrief): string {
   const lines = [
@@ -18,7 +19,8 @@ export function briefToMarkdown(brief: ResearchBrief): string {
 
   lines.push('## Cited Sources');
   for (const c of brief.citations) {
-    lines.push(`- **${c.name}** (\`${c.id}\`) — ${c.url}`);
+    const safeUrl = safeExternalUrl(c.url) || 'invalid-url';
+    lines.push(`- **${c.name}** (\`${c.id}\`) — ${safeUrl}`);
   }
 
   lines.push('', '## Limitations', brief.limitations, '');
@@ -26,11 +28,16 @@ export function briefToMarkdown(brief: ResearchBrief): string {
 }
 
 export function downloadTextFile(filename: string, content: string, mime = 'text/markdown;charset=utf-8') {
+  const cleanName = filename
+    .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '-')
+    .replace(/^\.+/, '')
+    .trim();
+  const safeFilename = cleanName && cleanName !== '.md' ? cleanName : 'nova-report.md';
   const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = filename;
+  a.download = safeFilename;
   a.click();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

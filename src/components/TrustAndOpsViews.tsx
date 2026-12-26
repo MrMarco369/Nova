@@ -1,8 +1,18 @@
 import { useMemo, useState } from 'react';
 import { CheckCircle2, Download, ExternalLink, ShieldAlert, Trash2 } from 'lucide-react';
 import type { AgentManifest, ConsentRecord, ExecutionEvent, ScreenId } from '../lib/types';
-import { ACTION_CATALOG, scanTextForSecrets } from '../lib/validators';
+import { ACTION_CATALOG, safeExternalUrl, scanTextForSecrets } from '../lib/validators';
 import { OFFICIAL_SPEC_META, VERIFIED_PEERS } from '../lib/verifiedPeers';
+import {
+  AI_PROVIDER_PRESETS,
+  buildModelsProbeRequest,
+  clearAllAiSettingsFromRuntime,
+  formatSafeProviderError,
+  getStoredAiKeyNames,
+  loadActiveAiSettings,
+  saveAiSettingsToRuntime,
+  validateAiEndpointConfig,
+} from '../lib/aiSettings';
 
 /* ---------- Screen 7: External Connections ---------- */
 export function ExternalConnectionsView({
@@ -20,18 +30,29 @@ export function ExternalConnectionsView({
   const runLivePing = async (peerId: string, origin: string, manifestUrl: string) => {
     setConfirmPeerId(null);
     setPingResults((prev) => ({ ...prev, [peerId]: { ok: true, text: 'Checking live CORS manifest reachability…' } }));
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 10000);
     try {
-      const res = await fetch(manifestUrl, { credentials: 'omit' });
+      const res = await fetch(manifestUrl, { credentials: 'omit', signal: controller.signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = (await res.json()) as AgentManifest;
-      const netCount = json.networks?.length ?? 0;
+      const raw = await res.text();
+      if (raw.length > 1024 * 1024) throw new Error('Manifest exceeded 1 MB safety limit.');
+      const json = JSON.parse(raw) as AgentManifest;
+      const netCount = Array.isArray(json.networks) ? json.networks.length : 0;
       const text = `Reachable from this browser (HTTP ${res.status}). Manifest lists ${netCount} network(s). No API key was sent.`;
       setPingResults((prev) => ({ ...prev, [peerId]: { ok: true, text } }));
       onPeerPingLogged(origin, 'succeeded', text);
     } catch (err) {
-      const text = err instanceof Error ? `Failed: ${err.message}` : 'Failed to reach partner origin.';
+      const text =
+        err instanceof Error && err.name === 'AbortError'
+          ? 'Failed: Request timed out after 10 seconds.'
+          : err instanceof Error
+            ? `Failed: ${err.message}`
+            : 'Failed to reach partner origin.';
       setPingResults((prev) => ({ ...prev, [peerId]: { ok: false, text } }));
       onPeerPingLogged(origin, 'error', text);
+    } finally {
+      window.clearTimeout(timer);
     }
   };
 
@@ -138,9 +159,9 @@ export function ExternalConnectionsView({
                   Ask in Agent Workspace
                 </button>
                 <a
-                  href={peer.siteUrl}
+                  href={safeExternalUrl(peer.siteUrl)}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900"
                 >
                   Open partner site
@@ -430,6 +451,7 @@ export function ModelSettingsView({
   manifest,
   runtimeState,
   onOpenWorkspace,
+  onSettingsSaved,
   onProfilesCleared,
 }: {
   manifest: AgentManifest | null;
@@ -440,104 +462,307 @@ export function ModelSettingsView({
     modelName?: string;
   };
   onOpenWorkspace: () => void;
+  onSettingsSaved: (info: { baseUrl: string; model: string; origin: string }) => void;
   onProfilesCleared: (count: number) => void;
 }) {
+  const defaultRouter = manifest?.llm_router?.base_url || 'https://api.otari.ai/api/v1';
+  const defaultModel = runtimeState.modelName || 'alibaba/qwen3.8-flash';
+  const initial = useMemo(
+    () => loadActiveAiSettings(defaultRouter, defaultModel),
+    [defaultRouter, defaultModel]
+  );
+
+  const [baseUrl, setBaseUrl] = useState(initial.baseUrl);
+  const [model, setModel] = useState(initial.model);
+  const [apiKey, setApiKey] = useState(initial.apiKey);
+  const [showKey, setShowKey] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [probeResult, setProbeResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const storedProfileKeys = useMemo(() => {
-    try {
-      return Object.keys(localStorage).filter((k) => /ns|byok|otari|openrouter|llm/i.test(k));
-    } catch {
-      return [];
+  const storedProfileKeys = useMemo(() => getStoredAiKeyNames(), [message]);
+
+  const applyPreset = (presetBaseUrl: string, presetModel: string) => {
+    setBaseUrl(presetBaseUrl);
+    setModel(presetModel);
+    setErrorMsg(null);
+    setProbeResult(null);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setMessage(null);
+    const checked = validateAiEndpointConfig({ baseUrl, model, apiKey });
+    if (!checked.ok) {
+      setErrorMsg(checked.error);
+      return;
     }
-  }, [message]);
+    setSaving(true);
+    try {
+      await saveAiSettingsToRuntime(checked.config);
+      setBaseUrl(checked.config.baseUrl);
+      setModel(checked.config.model);
+      setMessage(
+        `Saved in this browser. Requests go straight from your browser to ${checked.config.baseUrl}/chat/completions using "${checked.config.model}".`
+      );
+      onSettingsSaved({
+        baseUrl: checked.config.baseUrl,
+        model: checked.config.model,
+        origin: checked.config.origin,
+      });
+    } catch (err) {
+      setErrorMsg(formatSafeProviderError(err, apiKey));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleTestConnection = async () => {
+    setErrorMsg(null);
+    setProbeResult(null);
+    const checked = validateAiEndpointConfig({ baseUrl, model, apiKey });
+    if (!checked.ok) {
+      setErrorMsg(checked.error);
+      return;
+    }
+    setTesting(true);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 10000);
+    try {
+      const { url, init } = buildModelsProbeRequest(checked.config);
+      const res = await fetch(url, { ...init, signal: controller.signal });
+      if (!res.ok) {
+        const body = await res.text().catch(() => '');
+        const cleanBody = formatSafeProviderError(new Error(body.slice(0, 180)), checked.config.apiKey);
+        setProbeResult({
+          ok: false,
+          text: `Provider answered HTTP ${res.status} from ${checked.config.baseUrl}/models.${cleanBody ? ` ${cleanBody}` : ''}`,
+        });
+        return;
+      }
+      let detail = '';
+      try {
+        const json = (await res.json()) as { data?: Array<{ id?: string }> };
+        if (Array.isArray(json.data)) {
+          const found = json.data.some((m) => m?.id === checked.config.model);
+          detail = found
+            ? ` Listed ${json.data.length} model(s), including "${checked.config.model}".`
+            : ` Listed ${json.data.length} model(s).`;
+        }
+      } catch {
+        // Provider returned 200 without JSON model array.
+      }
+      setProbeResult({
+        ok: true,
+        text: `Connected straight from your browser to ${checked.config.baseUrl}/models (HTTP ${res.status}).${detail}`,
+      });
+    } catch (err) {
+      const reason =
+        err instanceof Error && err.name === 'AbortError'
+          ? 'Request timed out after 10 seconds'
+          : formatSafeProviderError(err, checked.config.apiKey);
+      setProbeResult({
+        ok: false,
+        text: `Direct browser request failed: ${reason}. Check CORS headers on this endpoint.`,
+      });
+    } finally {
+      window.clearTimeout(timer);
+      setTesting(false);
+    }
+  };
 
   const deleteStoredProfiles = () => {
-    let removed = 0;
-    try {
-      const keys = Object.keys(localStorage).filter((k) => /ns|byok|otari|openrouter|llm/i.test(k));
-      for (const key of keys) {
-        localStorage.removeItem(key);
-        removed += 1;
-      }
-      setMessage(`Removed ${removed} stored runtime/BYOK preference key(s) from origin-scoped localStorage. Reload the page to reset active tab memory.`);
-      setConfirmDelete(false);
-      onProfilesCleared(removed);
-    } catch {
-      setMessage('Could not access localStorage in this browser context.');
-    }
+    const removed = clearAllAiSettingsFromRuntime();
+    setApiKey('');
+    setProbeResult(null);
+    setErrorMsg(null);
+    setMessage(
+      `Removed ${removed} stored runtime/BYOK key item(s) from this browser. The runtime is resetting cleanly.`
+    );
+    setConfirmDelete(false);
+    onProfilesCleared(removed);
   };
 
   return (
     <div className="space-y-6 nova-enter">
       <div>
-        <h1 className="font-display text-3xl font-bold text-[#0F172A]">AI Model Key</h1>
+        <h1 className="font-display text-3xl font-bold text-[#0F172A]">AI Model Settings</h1>
         <p className="mt-1 text-sm text-[#475569]">
-          Search and comparisons work free with no key. To chat directly with Nova&apos;s 5 AI agents, connect your own
-          provider key directly inside your browser — we never store or see it.
+          Built for small business owners and freelancers. Search and compare free with no key — or connect any
+          OpenAI-compatible endpoint straight from your browser. Your key never touches Project Nova&apos;s server.
         </p>
       </div>
 
-      <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
-          <div>
-            <p className="text-xs text-slate-500">Published default router</p>
-            <p className="font-mono text-xs text-slate-900 mt-1 break-all">
-              {manifest?.llm_router?.base_url || 'https://api.otari.ai/api/v1'}
+      <form onSubmit={handleSave} className="rounded-xl border border-slate-200 bg-white p-6 space-y-5">
+        <div>
+          <p className="text-xs font-medium text-slate-600 mb-2">Quick presets (editable below)</p>
+          <div className="flex flex-wrap gap-2">
+            {AI_PROVIDER_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => applyPreset(preset.baseUrl, preset.model)}
+                className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-800 hover:border-blue-600 hover:bg-blue-50 hover:text-blue-800 transition-colors min-h-[34px]"
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="md:col-span-2">
+            <label htmlFor="ai-base-url" className="block text-xs font-semibold text-slate-800 mb-1">
+              OpenAI-compatible base URL
+            </label>
+            <input
+              id="ai-base-url"
+              type="url"
+              required
+              value={baseUrl}
+              onChange={(e) => setBaseUrl(e.target.value)}
+              placeholder="https://api.openai.com/v1"
+              autoComplete="off"
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-mono text-slate-900 focus:border-blue-600 focus:outline-none min-h-[42px]"
+            />
+            <p className="mt-1 text-xs text-slate-500">
+              Any HTTPS OpenAI-compatible URL (or <code className="font-mono">http://localhost:...</code> for local Ollama/LM Studio).
             </p>
           </div>
+
           <div>
-            <p className="text-xs text-slate-500">Active runtime model hint</p>
-            <p className="font-mono text-xs text-slate-900 mt-1">{runtimeState.modelName || 'alibaba/qwen3.8-flash'}</p>
+            <label htmlFor="ai-model-name" className="block text-xs font-semibold text-slate-800 mb-1">
+              Model name
+            </label>
+            <input
+              id="ai-model-name"
+              type="text"
+              required
+              value={model}
+              onChange={(e) => setModel(e.target.value)}
+              placeholder="alibaba/qwen3.8-flash"
+              autoComplete="off"
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-mono text-slate-900 focus:border-blue-600 focus:outline-none min-h-[42px]"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="ai-api-key" className="block text-xs font-semibold text-slate-800 mb-1">
+              API key
+            </label>
+            <div className="flex gap-2">
+              <input
+                id="ai-api-key"
+                type={showKey ? 'text' : 'password'}
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                placeholder="Paste your provider key (optional for localhost)"
+                autoComplete="off"
+                spellCheck={false}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-mono text-slate-900 focus:border-blue-600 focus:outline-none min-h-[42px]"
+              />
+              <button
+                type="button"
+                onClick={() => setShowKey((v) => !v)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap min-h-[42px]"
+              >
+                {showKey ? 'Hide' : 'Show'}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs">
+          <div>
+            <p className="text-slate-500">Current runtime status</p>
+            <p className="font-semibold text-slate-900 mt-0.5">{runtimeState.message}</p>
           </div>
           <div>
-            <p className="text-xs text-slate-500">Key status</p>
-            <p className="font-medium text-slate-900 mt-1">{runtimeState.message}</p>
-          </div>
-          <div>
-            <p className="text-xs text-slate-500">Stored browser profile keys</p>
-            <p className="font-mono text-xs text-slate-900 mt-1 tabular-nums">{storedProfileKeys.length} key(s) (values hidden)</p>
+            <p className="text-slate-500">Stored browser key items</p>
+            <p className="font-mono text-slate-900 mt-0.5 tabular-nums">{storedProfileKeys.length} item(s) (values hidden)</p>
           </div>
         </div>
 
         <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950 space-y-1.5">
-          <p className="font-semibold">Cost &amp; storage disclosure</p>
+          <p className="font-semibold">Direct browser connection &amp; privacy disclosure</p>
           <p>
-            Providers such as hosted Otari, OpenRouter, OpenAI, and Gemini may require billing or have limited free-tier
-            quotas. Use a dedicated low-spend key. On <code className="font-mono">localhost</code>,{' '}
-            <code className="font-mono">127.0.0.1</code>, or <code className="font-mono">[::1]</code>, the reference
-            runtime mirrors BYOK keys to a cookie readable by other local pages.
+            Your key goes <strong>directly from your browser</strong> to your chosen provider&apos;s{' '}
+            <code className="font-mono">/chat/completions</code> URL — never to our server and never to external partner
+            sites. Use a dedicated low-spend key. On <code className="font-mono">localhost</code>,{' '}
+            <code className="font-mono">127.0.0.1</code>, or <code className="font-mono">[::1]</code>, the unmodified
+            official runtime mirrors BYOK profiles to a local cookie.
           </p>
         </div>
 
-        <div className="flex flex-wrap gap-3 pt-2">
+        {errorMsg && (
+          <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-800">
+            {errorMsg}
+          </p>
+        )}
+        {probeResult && (
+          <p
+            role="status"
+            className={`rounded-lg border px-3.5 py-2.5 text-xs font-medium ${
+              probeResult.ok
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                : 'border-red-200 bg-red-50 text-red-800'
+            }`}
+          >
+            {probeResult.text}
+          </p>
+        )}
+        {message && (
+          <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800">
+            {message}
+          </p>
+        )}
+
+        <div className="flex flex-wrap gap-3 pt-1">
+          <button
+            type="submit"
+            disabled={saving}
+            className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60 min-h-[42px]"
+          >
+            {saving ? 'Saving…' : 'Save & apply'}
+          </button>
+          <button
+            type="button"
+            disabled={testing}
+            onClick={handleTestConnection}
+            className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-60 min-h-[42px]"
+          >
+            {testing ? 'Testing…' : 'Test connection'}
+          </button>
           <button
             type="button"
             onClick={onOpenWorkspace}
-            className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 min-h-[42px]"
+            className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 min-h-[42px]"
           >
-            Open runtime settings panel
+            Open workspace
           </button>
           <button
             type="button"
             onClick={() => setConfirmDelete(true)}
             className="rounded-lg border border-red-200 bg-white px-4 py-2 text-sm font-medium text-red-700 hover:bg-red-50 min-h-[42px]"
           >
-            Delete stored BYOK profiles
+            Delete stored keys
           </button>
         </div>
 
         {confirmDelete && (
           <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-xs text-red-950 flex flex-wrap items-center justify-between gap-3">
-            <span>Remove all stored runtime/BYOK profile keys from this origin&apos;s localStorage?</span>
+            <span>Remove all stored AI endpoint &amp; key items from this browser?</span>
             <div className="flex gap-2">
               <button
                 type="button"
                 onClick={deleteStoredProfiles}
                 className="rounded-lg bg-red-700 px-3 py-1.5 font-semibold text-white"
               >
-                Delete profiles
+                Delete keys
               </button>
               <button
                 type="button"
@@ -549,18 +774,14 @@ export function ModelSettingsView({
             </div>
           </div>
         )}
-
-        {message && (
-          <p className="text-xs font-medium text-emerald-700">{message}</p>
-        )}
-      </div>
+      </form>
 
       <div className="rounded-xl border border-slate-200 bg-white p-6">
         <h2 className="text-base font-semibold text-slate-900 mb-3">Compatible CORS-enabled router checklist</h2>
         <ul className="space-y-2 text-sm text-slate-600 list-disc pl-5">
           <li>Hosted Otari (<code className="font-mono text-xs">https://api.otari.ai/api/v1</code>) with <code className="font-mono text-xs">alibaba/qwen3.8-flash</code> (default).</li>
-          <li>OpenRouter, Gemini, OpenAI, or any OpenAI-compatible router that allows browser CORS preflight requests.</li>
-          <li>Self-hosted Otari or Ollama once your site&apos;s origin is included in <code className="font-mono text-xs">cors_allow_origins</code>.</li>
+          <li>OpenRouter, OpenAI, Groq, Together, or any OpenAI-compatible router that allows browser CORS requests.</li>
+          <li>Local Ollama (<code className="font-mono text-xs">http://localhost:11434/v1</code>) or LM Studio once CORS allows this site&apos;s origin.</li>
           <li>Missing or refused keys stop inference immediately with a clear setup error instead of faking a reply.</li>
         </ul>
       </div>
@@ -651,17 +872,23 @@ export function SecurityPrivacyView() {
           Published static hosting headers (<code className="font-mono text-xs">public/_headers</code>)
         </div>
         <pre className="p-4 text-xs font-mono text-slate-700 bg-slate-50 overflow-x-auto">
-{`/agent-manifest.json
+{`/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()
+/agent-manifest.json
   Access-Control-Allow-Origin: *
 /nova.network.json
+  Access-Control-Allow-Origin: *
+/nova.hocon
   Access-Control-Allow-Origin: *
 /links.json
   Access-Control-Allow-Origin: *
 /agent-mcp.json
   Access-Control-Allow-Origin: *
-/.well-known/nsdeploy.json
+/.well-known/*
   Access-Control-Allow-Origin: *
-/.well-known/nsdeploy-agent.json
+/bridge/agent-manifest.json
   Access-Control-Allow-Origin: *
 /data/agentic_registry.json
   Access-Control-Allow-Origin: *
@@ -678,7 +905,7 @@ export function DocumentationView() {
   const statusRows = [
     { item: 'Spec locked to official repo commit 59efd72 (MVP Profile 0.3)', status: 'Verified' },
     { item: 'Official browser runtime copied unchanged into public/runtime/', status: 'Verified' },
-    { item: '5-agent HOCON graph built with official build_network.mjs --check', status: 'Verified' },
+    { item: '4-agent HOCON graph built with official build_network.mjs --check', status: 'Verified' },
     { item: 'Real 218-site public dataset from docs/agentic_websites.md', status: 'Verified' },
     { item: 'Agent Customs & RungLab Trust Peer verified via check_partner.mjs', status: 'Verified' },
     { item: 'Unit tests for URL/manifest/secret/origin/effect validators', status: 'Verified' },
@@ -751,7 +978,7 @@ CONFORMANCE_OTARI_API_KEY=<low-spend-test-key> node conformance/check_site.mjs h
         <h2 className="text-base font-semibold text-slate-900">DevPost &amp; demo video outline</h2>
         <ol className="list-decimal pl-5 space-y-1.5 text-xs leading-relaxed">
           <li><strong>Problem:</strong> AI assistants remain trapped in proprietary silos without portable definitions or verifiable cross-site collaboration.</li>
-          <li><strong>Solution:</strong> Project Nova publishes a 5-agent Neuro SAN network grounded in the official 218-site Open Agentic Web registry, running client-side via the official browser runtime with BYOK isolation.</li>
+          <li><strong>Solution:</strong> Project Nova helps small business owners and freelancers with a 4-agent Open Agentic Web network grounded in the official 218-site registry, running client-side via the unmodified official browser runtime with direct BYOK isolation.</li>
           <li><strong>Live Demo Flow (90s):</strong> Landing overview → Discovery filter &amp; live manifest probe → Network Explorer → Agent Workspace grounded query → Consent card calling Agent Customs → Irreversible brief deletion confirmation → Execution History receipt.</li>
         </ol>
       </div>

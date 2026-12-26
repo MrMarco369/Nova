@@ -555,15 +555,28 @@ test('confirmation gate rejects batches with mutations, origin mismatches, and m
     /changed during review/i
   );
 
-  // Full consent payload preserves >480 chars and redacts secrets
+  // Full consent payload preserves >480 chars and redacts secrets (both legacy and official runtime shapes)
   const fakeKey = 'sk-' + 'AbCdEfGhIjKlMnOpQrStUv1234';
   const body = `Inspect public network. ${'Details '.repeat(55)}TAIL_END_MARKER`;
-  const consent = buildFullConsentPayload({
+  const consentLegacy = buildFullConsentPayload({
     label: 'Agent Customs',
     origin: 'https://montbaga.github.io',
     request: `${body} token=${fakeKey}`,
   });
-  assert.equal(consent.fullRequest.includes('TAIL_END_MARKER'), true);
-  assert.equal(consent.fullRequest.includes(fakeKey), false);
-  assert.equal(consent.fullRequest.includes('[REDACTED]'), true);
+  assert.equal(consentLegacy.fullRequest.includes('TAIL_END_MARKER'), true);
+  assert.equal(consentLegacy.fullRequest.includes(fakeKey), false);
+  assert.equal(consentLegacy.fullRequest.includes('[REDACTED]'), true);
+
+  const consentRuntime = buildFullConsentPayload({
+    kind: 'network',
+    peerLabel: 'Agent Customs',
+    peerOrigin: 'montbaga.github.io',
+    requestText: `${body} token=${fakeKey}`,
+  });
+  assert.equal(consentRuntime.partnerLabel, 'Agent Customs');
+  assert.equal(consentRuntime.destinationOrigin, 'https://montbaga.github.io');
+  assert.equal(consentRuntime.requestCharCount > 450, true);
+  assert.equal(consentRuntime.fullRequest.includes('TAIL_END_MARKER'), true);
+  assert.equal(consentRuntime.fullRequest.includes(fakeKey), false);
+  assert.equal(consentRuntime.fullRequest.includes('[REDACTED]'), true);
 });

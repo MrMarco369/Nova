@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import type { RegistryDataset, RegistryEntry, ScreenId } from '../lib/types';
 import { OFFICIAL_SPEC_META, VERIFIED_PEERS } from '../lib/verifiedPeers';
-import { formatShortCommit } from '../lib/validators';
+import { formatShortCommit, safeExternalUrl } from '../lib/validators';
 
 interface LandingViewProps {
   dataset: RegistryDataset | null;
@@ -290,9 +290,9 @@ export function LandingView({
                           Ask AI agents
                         </button>
                         <a
-                          href={entry.url}
+                          href={safeExternalUrl(entry.url)}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 text-[#475569] hover:text-[#0F172A]"
                         >
                           Open site
@@ -469,7 +469,7 @@ export function LandingView({
                   <a
                     href="https://montbaga.github.io/agent-customs/"
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 text-[#1D4ED8] font-medium hover:underline break-all"
                   >
                     montbaga.github.io/agent-customs
@@ -480,7 +480,7 @@ export function LandingView({
                   <a
                     href="https://agentic.runglab.dev/"
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 text-[#1D4ED8] font-medium hover:underline break-all"
                   >
                     agentic.runglab.dev
@@ -624,9 +624,9 @@ export function LandingView({
                   Test live link
                 </button>
                 <a
-                  href={peer.siteUrl}
+                  href={safeExternalUrl(peer.siteUrl)}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="inline-flex items-center gap-1 font-medium text-[#334155] hover:text-[#0F172A]"
                 >
                   Visit

@@ -1,5 +1,7 @@
 name: Official Stage 1 Conformance Check
+
 on: [push, workflow_dispatch]
+
 jobs:
   conformance:
     runs-on: ubuntu-latest
@@ -11,8 +13,5 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Let Chrome start on this machine
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Run official Stage 1 conformance checker
-        run: |
-          node conformance/check_site.mjs https://nova.shabbirahmedmrmohsin.workers.dev/ --scripted-only --chrome /usr/bin/google-chrome
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: node conformance/check_site.mjs https://nova.shabbirahmedmrmohsin.workers.dev/ --scripted-only --chrome /usr/bin/google-chrome

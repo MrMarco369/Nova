@@ -15,6 +15,48 @@ const REGISTRY_URL = new URL("./data/agentic_registry.json", import.meta.url).hr
 const STORAGE_KEY = "nova_workspace_v1";
 const EVENT_NAME = "nova:workspace-updated";
 const UNSAFE_KEYS = new Set(["__proto__", "prototype", "constructor"]);
+const MAX_DEDUPE_ENTRIES = 200;
+const SECRET_PATTERNS = [
+  /\bsk-(?:or-v1-|proj-)?[A-Za-z0-9_-]{16,}\b/g,
+  /\bsk-ant-[A-Za-z0-9_-]{16,}\b/g,
+  /\bAIza[0-9A-Za-z_-]{20,}\b/g,
+  /\bAQ\.[0-9A-Za-z_-]{16,}\b/g,
+  /\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g,
+  /\bgsk_[A-Za-z0-9_-]{16,}\b/g,
+  /\bnvapi-[A-Za-z0-9_-]{16,}\b/g,
+  /\bhf_[A-Za-z0-9]{20,}\b/g,
+  /\bpplx-[A-Za-z0-9]{20,}\b/g,
+  /\bxai-[A-Za-z0-9_-]{20,}\b/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+  /Bearer\s+[A-Za-z0-9._-]{20,}/gi,
+];
+
+function containsSecret(text) {
+  if (typeof text !== "string" || !text) return false;
+  return SECRET_PATTERNS.some((re) => {
+    re.lastIndex = 0;
+    return re.test(text);
+  });
+}
+
+function redactSecretText(text) {
+  let out = typeof text === "string" ? text : "";
+  for (const re of SECRET_PATTERNS) {
+    re.lastIndex = 0;
+    out = out.replace(re, "[REDACTED]");
+  }
+  return out;
+}
+
+function isSafeHttpUrl(raw) {
+  if (typeof raw !== "string") return false;
+  try {
+    const parsed = new URL(raw);
+    return !parsed.username && !parsed.password && (parsed.protocol === "https:" || parsed.protocol === "http:");
+  } catch {
+    return false;
+  }
+}
 
 let cachedRegistry = null;
 const processedSaveKeys = new Map();
@@ -117,10 +159,32 @@ function loadWorkspace() {
     if (!raw) return createEmptyWorkspace();
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object") return createEmptyWorkspace();
+    const briefs = Array.isArray(parsed.briefs)
+      ? parsed.briefs.filter(
+          (b) =>
+            b &&
+            typeof b === "object" &&
+            !Array.isArray(b) &&
+            typeof b.id === "string" &&
+            typeof b.title === "string" &&
+            typeof b.summary === "string" &&
+            Array.isArray(b.citations)
+        ).map((b) => ({
+          ...b,
+          citations: b.citations.filter(
+            (c) =>
+              c &&
+              typeof c === "object" &&
+              typeof c.id === "string" &&
+              typeof c.name === "string" &&
+              isSafeHttpUrl(c.url)
+          ),
+        }))
+      : [];
     return {
       version: Number.isInteger(parsed.version) ? parsed.version : 1,
       pinnedIds: Array.isArray(parsed.pinnedIds) ? parsed.pinnedIds.filter((x) => typeof x === "string") : [],
-      briefs: Array.isArray(parsed.briefs) ? parsed.briefs : [],
+      briefs,
       updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : null,
     };
   } catch {
@@ -237,6 +301,9 @@ function findEntry(entries, identifier) {
 }
 
 function makeReportId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `brief_${crypto.randomUUID()}`;
+  }
   return `brief_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
@@ -277,7 +344,7 @@ function openDefaultSaveDialog(proposal) {
       "Review the full report below. Nothing is saved to your browser until you click Approve and save.";
 
     const pre = document.createElement("pre");
-    pre.textContent = JSON.stringify(proposal, null, 2);
+    pre.textContent = redactSecretText(JSON.stringify(proposal, null, 2));
     pre.style.maxHeight = "300px";
     pre.style.overflow = "auto";
     pre.style.whiteSpace = "pre-wrap";
@@ -382,7 +449,7 @@ export function registerActions(actions) {
         matches = matches.filter((e) => e.callableByPeersHint === true);
       }
       if (query) {
-        const words = query.split(/\s+/).filter(Boolean);
+        const words = query.split(/\s+/).filter(Boolean).slice(0, 20);
         matches = matches.filter((e) => {
           const hay = `${e.name} ${e.description} ${e.category} ${e.author} ${e.url}`.toLowerCase();
           return words.every((w) => hay.includes(w));
@@ -503,7 +570,12 @@ export function registerActions(actions) {
     },
     execute: async (args, ctx) => {
       // Fail closed on cross-origin invocation attempts.
-      if (ctx && typeof ctx.origin === "string" && typeof window !== "undefined" && ctx.origin !== window.location.origin) {
+      if (
+        ctx &&
+        typeof window !== "undefined" &&
+        ((typeof ctx.origin === "string" && ctx.origin !== window.location.origin) ||
+          (typeof ctx.callerOrigin === "string" && ctx.callerOrigin !== window.location.origin))
+      ) {
         return {
           ok: false,
           saved: false,
@@ -524,6 +596,17 @@ export function registerActions(actions) {
       const summary = args.summary.trim();
       if (!title || !summary) {
         return { ok: false, saved: false, reason: "Report title and summary cannot be empty." };
+      }
+
+      if (
+        [title, summary, args.limitations, args.nextStep, args.note].some((field) => containsSecret(field))
+      ) {
+        return {
+          ok: false,
+          saved: false,
+          outcome: "refused",
+          reason: "Refused to save report because it appears to contain an API key or secret token. Remove the key and try again.",
+        };
       }
 
       const registry = await getRegistry();
@@ -652,6 +735,10 @@ export function registerActions(actions) {
         };
       }
 
+      if (processedSaveKeys.size >= MAX_DEDUPE_ENTRIES) {
+        const oldestKey = processedSaveKeys.keys().next().value;
+        if (oldestKey !== undefined) processedSaveKeys.delete(oldestKey);
+      }
       processedSaveKeys.set(dedupeKey, {
         report,
         workspaceVersion: persisted.workspace.version,

@@ -1,6 +1,6 @@
 {
   "name": "Project Nova",
-  "description": "Open Agentic Web multi-agent business research and interoperability platform grounded in the official 218-site public registry.",
+  "description": "Helps small business owners and freelancers find agent-ready websites from the official 218-site registry, check verified partner sites after approving the full request, and write short reports with proof.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

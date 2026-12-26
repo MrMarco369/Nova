@@ -172,6 +172,7 @@ pre,
 
 /* Confirmation dialog for write, irreversible, and external peer consent */
 dialog.assistant-review {
+  margin: auto;
   max-width: 560px;
   width: calc(100% - 2rem);
   border: 1px solid #cbd2df;

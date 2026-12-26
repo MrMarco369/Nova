@@ -25,14 +25,16 @@ interface RuntimePanelProps {
   }) => void;
   onOpenSettings: () => void;
   visible: boolean;
+  reloadNonce?: number;
 }
 
 interface RuntimeEngine {
   mockLLM?: boolean;
   publisherFundedLLM?: boolean;
   byokKey?: string;
-  byokUrl?: string;
-  byokModel?: string;
+  routerOverride?: string;
+  modelOverride?: string;
+  top?: { llm?: { baseUrl?: string } };
   onActionConfirm?: (items: ActionConfirmItem[]) => Promise<boolean>;
   onConsent?: (info: ConsentInfo) => Promise<string | void>;
 }
@@ -197,11 +199,13 @@ export function RuntimePanel({
   onRuntimeStatusChange,
   onOpenSettings,
   visible,
+  reloadNonce = 0,
 }: RuntimePanelProps) {
   const [status, setStatus] = useState<'loading' | 'ready' | 'needs_key' | 'error'>('loading');
   const [statusText, setStatusText] = useState('Connecting the official Open Agentic Web browser runtime…');
   const [bootAttempt, setBootAttempt] = useState(0);
   const bootedRef = useRef(false);
+  const lastReloadRef = useRef(reloadNonce);
   const workspaceRef = useRef(workspace);
   const logEventRef = useRef(onLogEvent);
   const logConsentRef = useRef(onLogConsent);
@@ -221,12 +225,21 @@ export function RuntimePanel({
   // With runner.js kept 100% unmodified, save_report enforces its own single confirmation dialog.
   useEffect(() => {
     window.__novaConfirmSave = async (proposal: SaveReportProposal): Promise<boolean> => {
+      if (
+        !proposal ||
+        typeof proposal !== 'object' ||
+        typeof proposal.title !== 'string' ||
+        typeof proposal.summary !== 'string' ||
+        !Array.isArray(proposal.citations)
+      ) {
+        return false;
+      }
       const details: Record<string, string> = {
-        Action: proposal.action,
-        Destination: proposal.destination,
+        Action: String(proposal.action || 'save_report'),
+        Destination: String(proposal.destination || 'localStorage (nova_workspace_v1)'),
         Title: proposal.title,
-        'Source date': proposal.sourceDate,
-        'Source commit': proposal.sourceCommit.slice(0, 7),
+        'Source date': String(proposal.sourceDate || ''),
+        'Source commit': String(proposal.sourceCommit || '').slice(0, 7),
         Sources: `${proposal.citations.length} cited site(s)`,
       };
       const approved = await openReviewDialog({
@@ -256,6 +269,14 @@ export function RuntimePanel({
   }, []);
 
   useEffect(() => {
+    if (reloadNonce !== lastReloadRef.current) {
+      lastReloadRef.current = reloadNonce;
+      bootedRef.current = false;
+      setBootAttempt((n) => n + 1);
+    }
+  }, [reloadNonce]);
+
+  useEffect(() => {
     if (bootedRef.current && bootAttempt === 0) return;
     let cancelled = false;
     bootedRef.current = true;
@@ -281,6 +302,9 @@ export function RuntimePanel({
         if (!container) {
           throw new Error('Runtime mount container #agent-app was not found.');
         }
+        // Reset runtime slots cleanly before re-booting after AI settings change.
+        container.querySelectorAll('[data-ns-slot]').forEach((slot) => slot.replaceChildren());
+        container.querySelectorAll('.ns-action-status').forEach((el) => el.remove());
 
         const booted = await mod.boot('#agent-app', {
           originUrl: originBase,
@@ -301,7 +325,7 @@ export function RuntimePanel({
 
         // Show app-level full-text consent dialog before any external peer call (no 140-char truncation).
         engine.onConsent = async (info: ConsentInfo) => {
-          const payload = buildFullConsentPayload(info);
+          const payload = buildFullConsentPayload(info || {});
           const decision = await openFullConsentDialog(payload);
           onLogConsentRefSafe(logConsentRef.current, buildConsentLogRecord(payload, decision));
           logEventRef.current({
@@ -325,19 +349,30 @@ export function RuntimePanel({
         }
 
         const firstBot = document.querySelector('#ns-msgs .ns-msg.bot');
+        const isLoopbackRouter = (() => {
+          try {
+            const h = new URL(engine.routerOverride || engine.top?.llm?.baseUrl || '').hostname;
+            return ['localhost', '127.0.0.1', '::1', '[::1]'].includes(h.toLowerCase());
+          } catch {
+            return false;
+          }
+        })();
         const needsKey =
-          !engine.mockLLM && !engine.publisherFundedLLM && (!engine.byokKey || engine.byokKey === 'demo');
+          !engine.mockLLM &&
+          !engine.publisherFundedLLM &&
+          !isLoopbackRouter &&
+          (!engine.byokKey || engine.byokKey === 'demo');
 
         if (!needsKey && firstBot) {
           firstBot.textContent =
-            'I am Project Nova Coordinator. Tell me the job you need done: I will find up to 3 matching agent-ready sites, compare them, ask your permission before checking partner sites, and write a short report with proof.';
+            'I am Project Nova Coordinator for small business owners and freelancers. Tell me the job you need done: I will find up to 3 matching agent-ready sites, compare them, ask your permission showing the full request before checking partner sites, and write a short report with proof.';
         }
 
-        const routerUrl = engine.byokUrl || 'https://api.otari.ai/api/v1';
-        const modelName = engine.byokModel || 'alibaba/qwen3.8-flash';
+        const routerUrl = engine.routerOverride || engine.top?.llm?.baseUrl || 'https://api.otari.ai/api/v1';
+        const modelName = engine.modelOverride || 'alibaba/qwen3.8-flash';
         if (needsKey) {
           setStatus('needs_key');
-          setStatusText('Official runtime booted. Add your own AI provider key in AI model settings below to run agents.');
+          setStatusText('Official runtime booted. Add any OpenAI-compatible endpoint & key in AI Model Settings to run agents.');
           statusCbRef.current({
             state: 'needs_key',
             message: 'BYOK key required before inference',
@@ -346,10 +381,10 @@ export function RuntimePanel({
           });
         } else {
           setStatus('ready');
-          setStatusText('Official runtime connected to Project Nova (coordinator).');
+          setStatusText(`Official runtime connected to Project Nova (coordinator) via ${routerUrl}.`);
           statusCbRef.current({
             state: 'ready',
-            message: 'Connected to coordinator',
+            message: `Connected (${modelName})`,
             routerUrl,
             modelName,
           });

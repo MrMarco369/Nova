@@ -18,6 +18,15 @@ export interface ReviewDialogContent {
 }
 
 export interface ConsentInfo {
+  kind?: string;
+  phase?: string;
+  peerLabel?: string;
+  peerOrigin?: string;
+  requestText?: string;
+  est?: {
+    totalTokens?: number;
+    costText?: string | null;
+  };
   label?: string;
   name?: string;
   host?: string;
@@ -280,7 +289,9 @@ export function createActionConfirmHandler(deps: ActionConfirmGateDeps) {
 
 /**
  * Prepares the full, untruncated outgoing peer request for visitor review.
- * Unlike the upstream runtime's 140-char preview, nothing is trimmed before approval.
+ * Reads the official runtime's { peerLabel, peerOrigin, requestText } fields
+ * (and legacy fallbacks), overriding ui.js's default 140-char preview without
+ * modifying any file in public/runtime/.
  */
 export function buildFullConsentPayload(info: ConsentInfo): {
   partnerLabel: string;
@@ -288,11 +299,21 @@ export function buildFullConsentPayload(info: ConsentInfo): {
   fullRequest: string;
   requestCharCount: number;
 } {
-  const destinationOrigin =
-    info.origin ||
-    (info.url ? safeOrigin(info.url) : info.host ? `https://${info.host}` : 'unknown');
-  const partnerLabel = info.label || info.name || destinationOrigin;
-  const fullRequest = redactSecrets(String(info.request ?? ''));
+  const safeInfo = info && typeof info === 'object' ? info : {};
+  const clean = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+  const rawOrigin = clean(safeInfo.peerOrigin) || clean(safeInfo.origin);
+  const rawUrl = clean(safeInfo.url);
+  const rawHost = clean(safeInfo.host);
+  const destinationOrigin = rawOrigin
+    ? normalizeOriginDisplay(rawOrigin)
+    : rawUrl
+      ? safeOrigin(rawUrl)
+      : rawHost
+        ? normalizeOriginDisplay(rawHost)
+        : 'unknown';
+  const partnerLabel =
+    clean(safeInfo.peerLabel) || clean(safeInfo.label) || clean(safeInfo.name) || destinationOrigin;
+  const fullRequest = redactSecrets(String(safeInfo.requestText ?? safeInfo.request ?? ''));
   return {
     partnerLabel,
     destinationOrigin,
@@ -301,9 +322,22 @@ export function buildFullConsentPayload(info: ConsentInfo): {
   };
 }
 
+function normalizeOriginDisplay(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return 'unknown';
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return safeOrigin(trimmed);
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) && !/^(localhost|127\.0\.0\.1|\[::1\]|[a-z0-9.-]+):\d+$/i.test(trimmed)) {
+    return 'unknown';
+  }
+  const isLoopback = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(trimmed);
+  return safeOrigin(`${isLoopback ? 'http' : 'https'}://${trimmed}`);
+}
+
 function safeOrigin(url: string): string {
   try {
-    return new URL(url).origin;
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return 'unknown';
+    return parsed.origin;
   } catch {
     return 'unknown';
   }
